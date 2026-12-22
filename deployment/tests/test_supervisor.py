@@ -1,3 +1,4 @@
+import signal
 import sqlite3
 import unittest
 from contextlib import closing, redirect_stdout
@@ -482,6 +483,90 @@ class MigrationModeTests(unittest.TestCase):
 
 
 class RuntimeWorkerTests(unittest.TestCase):
+    def test_legacy_release_cannot_reenable_network_from_environment_after_migration(self):
+        with TemporaryDirectory() as working, patch.dict(
+            "os.environ", {"ENABLE_TELEGRAM_NETWORK": "1", "ENABLE_TRON_NETWORK": "1"}, clear=True,
+        ):
+            root = Path(working)
+            database_path = root / "data/db.sqlite3"
+            database_path.parent.mkdir(parents=True)
+            with sqlite3.connect(database_path) as database:
+                database.execute(
+                    "CREATE TABLE botcore_networkswitch (key varchar(40) PRIMARY KEY, enabled bool, version bigint)"
+                )
+            release = root / "legacy"
+            commands = release / "botcore/management/commands"
+            commands.mkdir(parents=True)
+            (commands / "run_bot.py").touch()
+            (commands / "scan_tron_blocks.py").touch()
+
+            runtime = Runtime(database_path)
+
+            self.assertEqual(runtime._worker_commands(release), [])
+
+    def test_new_release_starts_only_network_supervisor_regardless_of_legacy_flags(self):
+        with TemporaryDirectory() as working, patch.dict("os.environ", {}, clear=True):
+            release = Path(working)
+            commands = release / "botcore/management/commands"
+            commands.mkdir(parents=True)
+            for name in (
+                "supervise_network_workers", "deliver_tron_notifications", "process_private_messages",
+                "monitor_freeze_sources", "deliver_private_notices", "deliver_bark_notifications",
+            ):
+                (commands / f"{name}.py").touch()
+            for enabled in ("0", "1"):
+                with (
+                    self.subTest(enabled=enabled),
+                    patch.object(Runtime, "spawn") as spawn,
+                    redirect_stdout(StringIO()) as output,
+                ):
+                    runtime = Runtime(release / "data/db.sqlite3")
+                    runtime.env.update({
+                        f"ENABLE_{service}_NETWORK": enabled
+                        for service in ("TELEGRAM", "TRON", "TELEGRAM_ACCOUNT", "PRIVATE_NOTICE", "BARK")
+                    })
+                    spawn.return_value.poll.return_value = None
+                    runtime.start_workers(release)
+                    runtime.maintain_workers()
+                    spawn.assert_called_once_with(release, "manage.py", "supervise_network_workers")
+                    self.assertNotIn("tron.scan_disabled", output.getvalue())
+
+    def test_network_supervisor_reaps_group_before_retry_and_legacy_handoff(self):
+        with (
+            TemporaryDirectory() as working,
+            patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1"}, clear=True),
+            patch("bot_deploy.runtime.monotonic", return_value=0) as clock,
+            patch("bot_deploy.runtime.os.killpg") as send,
+            patch("bot_deploy.runtime.subprocess.Popen") as spawn,
+            redirect_stdout(StringIO()),
+        ):
+            root = Path(working)
+            release = root / "new"
+            command = release / "botcore/management/commands/supervise_network_workers.py"
+            command.parent.mkdir(parents=True)
+            command.touch()
+            runtime = Runtime(root / "data/db.sqlite3")
+            crashed, recovered = Mock(pid=111), Mock(pid=222)
+            crashed.poll.return_value = 78
+            recovered.poll.return_value = None
+            spawn.side_effect = [crashed, recovered, Mock()]
+            runtime.start_workers(release)
+            self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+            runtime.maintain_workers()
+            self.assertEqual(send.call_args_list, [call(111, signal.SIGTERM), call(111, signal.SIGKILL)])
+            clock.return_value = WORKER_RETRY_SECONDS - 1
+            runtime.maintain_workers()
+            self.assertEqual(spawn.call_count, 1)
+            clock.return_value = WORKER_RETRY_SECONDS
+            runtime.maintain_workers()
+            runtime.stop_workers()
+            self.assertEqual(send.call_args_list[-2:], [call(222, signal.SIGTERM), call(222, signal.SIGKILL)])
+            runtime.start_workers(root / "legacy")
+            self.assertEqual(
+                [invocation.args[0][-1] for invocation in spawn.call_args_list],
+                ["supervise_network_workers", "supervise_network_workers", "run_bot"],
+            )
+
     def test_external_database_configuration_is_rejected_without_logging_the_url(self):
         password = "synthetic-test-password"
         for options in (

@@ -19,6 +19,7 @@ from botcore.runtime_logging import (
     write_runtime_event,
 )
 from botcore.services.operation_logs import get_tron_scan_log_enabled
+from botcore.network import network_enabled
 from botcore.tron.address_cache import refresh_monitored_addresses
 from botcore.tron.providers import TronConfigurationError, TronGridProvider, TronRateLimited, configure_tron_provider
 from botcore.tron.redis_store import TronRedisUnavailable, get_tron_store
@@ -68,10 +69,10 @@ class Command(BaseCommand):
             return
         if options["once"]:
             raise CommandError("本地启动器只支持常驻扫块。")
-        if os.getenv("ENABLE_TRON_NETWORK", "0") != "1":
+        if not network_enabled("tron"):
             write_runtime_event(
                 self.stdout, LOG_COMPONENT, "INFO", "tron.scan_disabled",
-                "TRON 扫块器未启动，TRON 网络访问未开启。设置 ENABLE_TRON_NETWORK=1 后重启程序。",
+                "TRON 扫块器未启动，TRON 网络访问未开启。请在运行设置中开启 TRON 只读网络。",
             )
             return
 

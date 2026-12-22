@@ -45,6 +45,8 @@ _VIEWS = {
     "tron-freeze-broadcast-detail": "tron",
     "dashboard-summary": "dashboard",
     "bot-settings": "settings",
+    "network-controls": "settings",
+    "network-control-detail": "settings",
     "runtime-connections": "settings",
     "operation-log-list": "logs",
     "operation-log-settings": "logs",

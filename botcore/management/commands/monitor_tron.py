@@ -10,6 +10,7 @@ from django.db import DatabaseError, close_old_connections, connection
 
 from botcore import local_process_lock
 from botcore.modules import module_enabled
+from botcore.network import network_enabled
 from botcore.runtime_logging import (
     RuntimeWarningLimiter,
     elapsed_ms,
@@ -53,17 +54,17 @@ class Command(BaseCommand):
     def handle(self, *args, once: bool, verbosity: int, local_launcher: bool = False, **options) -> None:
         if local_launcher and once:
             raise CommandError("本地启动器只支持常驻资源监控。")
-        network_enabled = os.getenv("ENABLE_TRON_NETWORK") == "1"
-        if local_launcher and not network_enabled:
+        enabled = network_enabled("tron")
+        if local_launcher and not enabled:
             write_runtime_event(
                 self.stdout, LOG_COMPONENT, "INFO", "tron.monitor_disabled",
-                "TRON 资源监控未启动，设置 ENABLE_TRON_NETWORK=1 后重启程序。",
+                "TRON 资源监控未启动，请在运行设置中开启 TRON 只读网络。",
             )
             return
 
         stop = threading.Event()
         # 托管进程由容器监督。单次检查和不支持文件锁的平台保留原入口。
-        if once or not network_enabled or os.getenv("BOT_DEPLOY_ROOT") or local_process_lock.fcntl is None:
+        if once or not enabled or os.getenv("BOT_DEPLOY_ROOT") or local_process_lock.fcntl is None:
             self._run(once, verbosity, stop)
             return
 
@@ -95,7 +96,7 @@ class Command(BaseCommand):
                     if not once and not connection.in_atomic_block:
                         close_old_connections()
                     # 网络关闭时沿用原配置错误，避免在检查网络开关前访问数据库。
-                    if os.getenv("ENABLE_TRON_NETWORK") == "1":
+                    if network_enabled("tron"):
                         _require_module()
                     configured, settings = configure_tron_provider(require_monitoring=True, previous=provider)
                     interval = _interval(settings.tron_poll_interval)

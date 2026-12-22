@@ -48,6 +48,7 @@ _OPERATIONS = {
     ("shop-product-detail", "PATCH"): ("shop-products", "update"),
     ("shop-balance-adjustment-list", "POST"): ("shop-balances", "create"),
     ("bot-settings", "PATCH"): ("settings", "update_settings"),
+    ("network-control-detail", "PATCH"): ("settings", "update_settings"),
     ("tron-freeze-settings", "PATCH"): ("settings", "update_settings"),
     ("tron-freeze-broadcast-list", "POST"): ("settings", "update_settings"),
     ("tron-freeze-broadcast-detail", "DELETE"): ("settings", "update_settings"),

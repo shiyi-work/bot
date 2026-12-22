@@ -11,6 +11,7 @@ from django.db import DatabaseError, close_old_connections, connection, connecti
 from botcore.bot.freeze_groups import FreezeGroupDelivery
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.modules import module_enabled
+from botcore.network import network_enabled
 from botcore.runtime_logging import (
     RuntimeLogValue, RuntimeWarningLimiter, elapsed_ms, format_runtime_event, write_runtime_event,
 )
@@ -32,10 +33,10 @@ class Command(BaseCommand):
             write_runtime_event(stream, LOG_COMPONENT, level, event, message, **fields)
 
     def handle(self, *args, once: bool, verbosity: int, **options) -> None:
-        if os.getenv("ENABLE_TELEGRAM_NETWORK") != "1":
+        if not network_enabled("telegram"):
             raise CommandError(format_runtime_event(
                 LOG_COMPONENT, "ERROR", "tron.delivery_network_disabled",
-                "Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。",
+                "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。",
             ))
 
         self.output_lock = threading.Lock()

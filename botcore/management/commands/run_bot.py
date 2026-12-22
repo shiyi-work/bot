@@ -9,6 +9,7 @@ from django.core.management.base import BaseCommand, CommandError
 from botcore.bot.polling import BOT_REFRESH_INTERVAL, BotPolling, enabled_bots
 from botcore.local_process_lock import local_database_process_lock
 from botcore.models import TelegramBot
+from botcore.network import network_enabled
 from botcore.runtime_logging import RuntimeLogValue, format_runtime_event, runtime_error_fields, write_runtime_event
 
 LOG_COMPONENT = "botcore.telegram"
@@ -64,9 +65,9 @@ class Command(BaseCommand):
         return configured
 
     def handle(self, *args, **options):
-        if os.getenv("ENABLE_TELEGRAM_NETWORK", "0") != "1":
+        if not network_enabled("telegram"):
             raise self._command_error(
-                "bot.network_disabled", "Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。",
+                "bot.network_disabled", "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。",
             )
 
         local_launcher = options["local_launcher"]

@@ -17,6 +17,7 @@ from botcore.api.commerce import ShopOrderViewSet
 from botcore.api.cdks import CdkSettingsView, ShopCdkViewSet
 from botcore.api.lightsail import views as lightsail
 from botcore.api.modules import ModuleDetail, ModuleList
+from botcore.api.network_controls import NetworkControlDetail, NetworkControls
 from botcore.api.order_center import OrderCenterView
 from botcore.api.private_notices import PrivateNoticeOverview
 from botcore.api.private_support import support_session, support_settings
@@ -86,6 +87,8 @@ urlpatterns = [
     path("private-notices/overview/", PrivateNoticeOverview.as_view(), name="private-notice-overview"),
     path("dashboard/summary/", DashboardSummaryView.as_view(), name="dashboard-summary"),
     path("settings/", BotSettingsView.as_view(), name="bot-settings"),
+    path("network-controls/", NetworkControls.as_view(), name="network-controls"),
+    path("network-controls/<slug:key>/", NetworkControlDetail.as_view(), name="network-control-detail"),
     path("runtime-connections/", runtime_connections, name="runtime-connections"),
     path("logs/", OperationLogListView.as_view(), name="operation-log-list"),
     path("logs/settings/", OperationLogSettingsView.as_view(), name="operation-log-settings"),

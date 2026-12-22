@@ -3,6 +3,7 @@
 import json
 import os
 import select
+import sqlite3
 import signal
 import socket
 import subprocess
@@ -19,6 +20,7 @@ HEALTH_URL = "http://127.0.0.1:2000/deployment-health/"
 WEB_ADDRESS = ("0.0.0.0", 2000)
 WEB_WORKERS = 2
 WORKER_RETRY_SECONDS = 15
+NETWORK_SUPERVISOR = "supervise_network_workers"
 
 
 class RuntimeFailure(Exception):
@@ -106,6 +108,7 @@ class Runtime:
             "PYTHON_DOTENV_DISABLED": "1",
             "SQLITE_NAME": str(database),
         }
+        self.database = database
         self.python_path = self.env.get("PYTHONPATH", "")
         self.web: subprocess.Popen | None = None
         self._listener: socket.socket | None = None
@@ -116,9 +119,30 @@ class Runtime:
         self.worker_retry_at: dict[str, float] = {}
         self.worker_commands: list[str] = []
 
+    def _network_controls_exist(self) -> bool:
+        """Refuse legacy environment fallback once the database owns network state."""
+        if not self.database.exists():
+            return False
+        try:
+            with sqlite3.connect(f"file:{self.database}?mode=ro", uri=True) as database:
+                row = database.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                    ("botcore_networkswitch",),
+                ).fetchone()
+        except (OSError, sqlite3.Error):
+            return True
+        return row is not None
+
     def _worker_commands(self, release: Path) -> list[str]:
-        commands = []
         commands_dir = release / "botcore/management/commands"
+        # 新发行包由应用根据数据库开关调度。即使所有网络关闭，也要能接收后续启用。
+        if (commands_dir / f"{NETWORK_SUPERVISOR}.py").is_file():
+            return [NETWORK_SUPERVISOR]
+
+        # 旧发行包尚无调度入口，仍由托管镜像按启动环境选择进程。
+        if self._network_controls_exist():
+            return []
+        commands = []
         if self.env.get("ENABLE_TELEGRAM_NETWORK") == "1":
             commands.append("run_bot")
             for command in ("deliver_tron_notifications", "process_private_messages"):
@@ -304,7 +328,7 @@ class Runtime:
                 print("TRON 监控地址缓存预热失败，继续启动后台进程。", flush=True)
         self.worker_release = release
         self.worker_commands = self._worker_commands(release)
-        if "scan_tron_blocks" not in self.worker_commands:
+        if NETWORK_SUPERVISOR not in self.worker_commands and "scan_tron_blocks" not in self.worker_commands:
             print(
                 "tron.scan_disabled TRON 网络未启用，扫块器未启动。设置 ENABLE_TRON_NETWORK=1 后重新创建容器。",
                 flush=True,
@@ -321,6 +345,9 @@ class Runtime:
                 status = child.poll()
                 if status is None:
                     continue
+                if command == NETWORK_SUPERVISOR:
+                    # 监督进程异常退出时，同组轮询、投递或扫块进程可能仍在运行。
+                    self._stop_processes([child])
                 self.workers.pop(command)
                 # 无可用来源时命令返回配置错误，重启进程无法改变容器的环境变量。
                 if command == "monitor_freeze_sources" and status == 78:

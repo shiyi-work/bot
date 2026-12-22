@@ -63,10 +63,10 @@ class Command(BaseCommand):
             write_runtime_event(output, LOG_COMPONENT, level, event, message, **fields)
 
     def handle(self, *args, once: bool, verbosity: int, **options) -> None:
-        if os.getenv("ENABLE_TELEGRAM_NETWORK") != "1":
+        if not network_enabled("telegram"):
             raise CommandError(format_runtime_event(
                 LOG_COMPONENT, "ERROR", "support.network_disabled",
-                "Telegram 网络访问未启用。请显式设置 ENABLE_TELEGRAM_NETWORK=1。",
+                "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。",
             ))
         stop = threading.Event()
         previous_handlers = {}
