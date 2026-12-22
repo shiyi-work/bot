@@ -36,7 +36,7 @@ class Command(BaseCommand):
         if not network_enabled("telegram"):
             raise CommandError(format_runtime_event(
                 LOG_COMPONENT, "ERROR", "tron.delivery_network_disabled",
-                "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。",
+                "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。迁移前兼容环境可设置 ENABLE_TELEGRAM_NETWORK=1。",
             ))
 
         self.output_lock = threading.Lock()

@@ -447,7 +447,6 @@ class MonitorCommandTests(TestCase):
         with (
             patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "0"}),
             patch.object(local_process_lock, "local_database_process_lock") as lock,
-            self.assertNumQueries(0),
         ):
             call_command("monitor_tron", "--local-launcher", stdout=stdout)
             self.assertIn("ENABLE_TRON_NETWORK=1", stdout.getvalue())

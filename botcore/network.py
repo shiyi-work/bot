@@ -39,12 +39,23 @@ def network_snapshot() -> dict[str, tuple[bool, int]]:
     }
 
 
+def _network_table_exists() -> bool:
+    try:
+        return NetworkSwitch._meta.db_table in connection.introspection.table_names()
+    except DatabaseError:
+        return True
+
+
 def _network_enabled(key: str, *, strict: bool) -> bool:
     if key not in NETWORKS:
         return False
     try:
         value = NetworkSwitch.objects.filter(pk=key, version__gt=0).values_list("enabled", flat=True).first()
     except DatabaseError:
+        # 迁移前的旧发行包没有开关表，继续使用环境默认值完成兼容启动。
+        # 表已存在时不能用旧环境变量掩盖数据库故障。
+        if not _network_table_exists():
+            return _default(key)
         # 不能确认是否已有明确关闭时，不回退到可能仍为 1 的旧环境。
         if strict:
             raise

@@ -21,6 +21,7 @@ from botcore.bot.private_support_delivery import (
 )
 from botcore.bot.recharge_delivery import deliver_recharge_batch
 from botcore.modules import module_enabled
+from botcore.network import network_enabled
 from botcore.runtime_logging import (
     RuntimeLogValue,
     RuntimeWarningLimiter,
@@ -66,7 +67,7 @@ class Command(BaseCommand):
         if not network_enabled("telegram"):
             raise CommandError(format_runtime_event(
                 LOG_COMPONENT, "ERROR", "support.network_disabled",
-                "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。",
+                "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。迁移前兼容环境可设置 ENABLE_TELEGRAM_NETWORK=1。",
             ))
         stop = threading.Event()
         previous_handlers = {}

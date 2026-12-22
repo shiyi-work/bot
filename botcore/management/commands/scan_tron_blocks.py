@@ -72,7 +72,7 @@ class Command(BaseCommand):
         if not network_enabled("tron"):
             write_runtime_event(
                 self.stdout, LOG_COMPONENT, "INFO", "tron.scan_disabled",
-                "TRON 扫块器未启动，TRON 网络访问未开启。请在运行设置中开启 TRON 只读网络。",
+                "TRON 扫块器未启动，TRON 网络访问未开启。请在运行设置中开启 TRON 只读网络。迁移前兼容环境可设置 ENABLE_TRON_NETWORK=1。",
             )
             return
 

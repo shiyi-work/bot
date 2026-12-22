@@ -58,7 +58,7 @@ class Command(BaseCommand):
         if local_launcher and not enabled:
             write_runtime_event(
                 self.stdout, LOG_COMPONENT, "INFO", "tron.monitor_disabled",
-                "TRON 资源监控未启动，请在运行设置中开启 TRON 只读网络。",
+                "TRON 资源监控未启动，请在运行设置中开启 TRON 只读网络。迁移前兼容环境可设置 ENABLE_TRON_NETWORK=1。",
             )
             return
 

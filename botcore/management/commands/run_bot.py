@@ -67,7 +67,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if not network_enabled("telegram"):
             raise self._command_error(
-                "bot.network_disabled", "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。",
+                "bot.network_disabled", "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。迁移前兼容环境可设置 ENABLE_TELEGRAM_NETWORK=1。",
             )
 
         local_launcher = options["local_launcher"]
