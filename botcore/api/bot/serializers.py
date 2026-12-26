@@ -15,7 +15,7 @@ from botcore.bot.button_presets import clean_submenu, submenu_presets
 from botcore.bot.polling_status import polling_statuses
 from botcore.bot.transport import is_valid_update_id, telegram_bot_id_from_token
 from botcore.commerce.adjustments import wallet_version
-from botcore.commerce.services import ShopOwner
+from botcore.commerce.services import ShopOwner, format_sun
 from botcore.crypto import encrypt_text
 from botcore.models import (
     TelegramBot,
@@ -363,6 +363,11 @@ class TelegramUserSerializer(serializers.ModelSerializer):
         data = super().to_representation(instance)
         if "trx_balance" not in data:
             return data
+        for currency in ("trx", "usdt"):
+            balance = instance[f"{currency}_balance_sun"]
+            frozen = instance[f"{currency}_frozen_sun"]
+            data[f"{currency}_frozen"] = format_sun(frozen) if frozen is not None else None
+            data[f"{currency}_available"] = format_sun(balance - frozen) if balance is not None else None
         # 只有具备财务权限的单机器人目录带有这组注解。缺失身份时不签发可编辑版本。
         identity = instance["telegram_bot_id"]
         data["telegram_bot_id"] = str(identity) if is_valid_update_id(identity) else None
@@ -375,6 +380,7 @@ class TelegramUserSerializer(serializers.ModelSerializer):
             data["balance_version"] = wallet_version(
                 ShopOwner(instance["bot"], identity, instance["telegram_id"]),
                 instance["trx_balance_sun"], instance["usdt_balance_sun"], instance["latest_entry"],
+                trx_frozen=instance["trx_frozen_sun"], usdt_frozen=instance["usdt_frozen_sun"],
             )
         return data
 

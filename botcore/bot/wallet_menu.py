@@ -114,7 +114,12 @@ def _time(value: datetime) -> str:
 
 def _balances(owner: ShopOwner) -> str:
     summary = shop_summary(owner)
-    return f"可用余额\n{format_sun(summary.trx_balance_sun)} TRX  ·  {format_sun(summary.usdt_balance_sun)} USDT"
+    from botcore.bot.subscription_display import frozen_text
+
+    return (
+        f"可用余额\n{format_sun(summary.trx_available_sun)} TRX  ·  {format_sun(summary.usdt_available_sun)} USDT"
+        + frozen_text(summary)
+    )
 
 
 def _pending(owner: ShopOwner):

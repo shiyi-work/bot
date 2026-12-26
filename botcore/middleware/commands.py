@@ -66,6 +66,7 @@ _COMMAND_MODULES = {
     "/id": "id_query", "/chatid": "id_query", "/monitor": "tron",
     "/notify": "private_notices", "/notifications": "notifications", "/bark": "bark",
     "/888": "price_888", "/uprice": "usdt_price", "/shop_recharge": "recharge", "/cdk": "commerce",
+    "/reminders": "subscriptions",
 }
 
 
@@ -178,14 +179,27 @@ def _cdk_command(context: MessageContext) -> None:
     context.replies.append(cdk_command_reply(context.message, context.bot, context.telegram_bot_id))
 
 
+@command_registry.register("/reminders")
+def _reminders_command(context: MessageContext) -> None:
+    """已购提醒也可在商品下架后从私聊进入。"""
+    from botcore.bot.reminder_menu import reminder_command_reply
+
+    context.replies.append(reminder_command_reply(context))
+
+
 def dispatch_middleware(context: MessageContext, next_handler: Handler) -> None:
     """Route the incoming command to its registered handler, then continue."""
     handler = command_registry.get(context.message.command)
     module = _COMMAND_MODULES.get(context.message.command)
     if module and not module_enabled(module):
-        context.replies.append({
-            "chat_id": context.message.chat_id, "text": "此功能已停用。", "reply_markup": None,
-        })
+        if context.message.command == "/reminders":
+            from botcore.bot.reminder_keys import reminder_reply
+
+            context.replies.append(reminder_reply(context.message.chat_id, "订阅服务已停用。"))
+        else:
+            context.replies.append({
+                "chat_id": context.message.chat_id, "text": "此功能已停用。", "reply_markup": None,
+            })
     elif handler is not None:
         handler(context)
     next_handler(context)

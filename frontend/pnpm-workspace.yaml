@@ -17,13 +17,17 @@ overrides:
   '@ctrl/tinycolor': 'catalog:'
   '@intlify/shared@11': ^11.4.22
   '@mapbox/node-pre-gyp@2>tar': ^8.0.2
+  '@nolebase/vitepress-plugin-git-changelog@2>es-toolkit': 'catalog:'
   clsx: 'catalog:'
   'esbuild@>=0.27.3 <0.28.1': ~0.28.1
   'glob@<14.0.6': ^14.0.6
+  'htmlparser2@8>domutils': ^4.1.2
   'minimatch@>=7 <11.0.8': ^11.0.8
   'oxfmt@0.44.0>tinypool': ~2.1.2
   pinia: 'catalog:'
   'postcss-selector-parser@6': ^6.1.5
+  'svgo@4>css-select': ^7.0.0
+  'svgo@4>css-what': ^8.1.0
   'vitepress@1>vite': ~6.4.4
   vue: 'catalog:'
 
@@ -93,7 +97,6 @@ catalog:
   axios-mock-adapter: ^2.1.0
   cac: ^7.0.0
   chalk: ^5.6.2
-  cheerio: ^1.2.0
   circular-dependency-scanner: ^3.0.1
   class-variance-authority: ^0.7.1
   clsx: ^2.1.1
@@ -109,7 +112,7 @@ catalog:
   dotenv: ^17.4.1
   echarts: ^6.1.0
   element-plus: ^2.13.7
-  es-toolkit: ^1.45.1
+  es-toolkit: ^1.53.1
   eslint: ^10.2.0
   eslint-plugin-better-tailwindcss: ^4.4.0
   eslint-plugin-command: ^3.5.2
@@ -142,6 +145,7 @@ catalog:
   oxfmt: ^0.44.0
   oxlint: ^1.59.0
   oxlint-tsgolint: ^0.20.0
+  parse5: ^8.1.1
   pinia: ^3.0.4
   pinia-plugin-persistedstate: ^4.7.1
   pkg-types: ^2.3.0

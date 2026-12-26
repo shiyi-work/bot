@@ -43,7 +43,11 @@ function restrictedDestination(
     auth.disabledModules,
   );
   if (!restriction) return;
-  if (route.name === 'BotOverview' && !auth.moduleEnabled('dashboard')) {
+  // 仅有资金处理权限的员工也要能从默认首页进入自己的待办。
+  if (
+    route.name === 'BotOverview' &&
+    (!auth.moduleEnabled('dashboard') || !auth.can('dashboard.read'))
+  ) {
     const [first] = useAccessStore().accessMenus;
     if (first)
       return {

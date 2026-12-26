@@ -8,6 +8,8 @@ from datetime import datetime
 from typing import Protocol, TextIO
 from urllib.error import HTTPError
 
+from botcore.bot.private_lanes import SUBSCRIPTION_LANES
+
 
 RuntimeLogValue = int | str | None
 _UNQUOTED_VALUE = re.compile(r"[a-zA-Z0-9_./:@+-]+\Z")
@@ -74,6 +76,11 @@ _FIELD_LABELS = {
     "skipped": "已跳过",
     "expired_links": "已清理过期关联",
     "expired_tasks": "已清理过期任务",
+    "missed": "已错过",
+    "expired": "已过期",
+    "processed": "已处理",
+    "expired_drafts": "已清理提醒草稿",
+    "manual": "转人工",
 }
 _FIELD_UNITS = {
     "duration_ms": " 毫秒",
@@ -85,7 +92,10 @@ _FIELD_UNITS = {
 _FIELD_VALUE_LABELS = {
     "bot_ids": {"all": "全部"},
     "phase": {"identity": "查询机器人身份", "poll": "轮询", "process_update": "处理更新"},
-    "lane": {"broadcast": "消息群发", "relay": "客服转发", "lookup": "地址查询", "recharge": "充值到账", "price_888": "+888 地板价"},
+    "lane": {
+        "broadcast": "消息群发", "relay": "客服转发", "lookup": "地址查询", "recharge": "充值到账",
+        "price_888": "+888 地板价", **SUBSCRIPTION_LANES,
+    },
     "outcome": {"failed": "终止投递", "retried": "安排重试", "deferred": "推迟投递"},
     "error_type": {
         "TimeoutError": "超时",

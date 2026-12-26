@@ -284,6 +284,31 @@ const routes: RouteRecordRaw[] = [
         },
       },
       {
+        name: 'SubscriptionCases',
+        path: 'subscription-cases',
+        component: () =>
+          import('#/views/telegram/commerce/subscription-cases.vue'),
+        meta: {
+          moduleKey: 'subscriptions',
+          authority: ['commerce.subscriptions.resolve'],
+          icon: MailCheck,
+          title: '订阅异常待办',
+        },
+      },
+      {
+        name: 'SubscriptionNotifications',
+        path: 'subscription-notifications',
+        component: () =>
+          import('#/views/telegram/commerce/subscription-notifications.vue'),
+        meta: {
+          moduleKey: 'subscriptions',
+          authority: ['commerce.orders', 'commerce.subscriptions.resolve'],
+          requireAllAuthorities: true,
+          icon: Bell,
+          title: '订阅管理群',
+        },
+      },
+      {
         name: 'CommerceOrders',
         path: 'orders',
         component: () => import('#/views/telegram/commerce/orders.vue'),

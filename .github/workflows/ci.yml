@@ -28,7 +28,7 @@ jobs:
   backend:
     name: Django offline checks
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,7 +70,7 @@ jobs:
   mysql:
     name: Django MySQL 8.4 checks
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       DATABASE_URL: mysql://bot:ci-bot-password@127.0.0.1:3306/bot
     services:
@@ -162,6 +162,8 @@ jobs:
           apps/web-antd/src/api/bot-api-error.test.ts
           apps/web-antd/src/api/private-support.test.ts
           apps/web-antd/src/api/request-csrf.test.ts
+          apps/web-antd/src/router/guard.test.ts
+          internal/vite-config/src/plugins/importmap.test.ts
           packages/@core/ui-kit/form-ui/__tests__
 
       - name: Build Vben

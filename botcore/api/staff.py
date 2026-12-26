@@ -1,16 +1,17 @@
 """后台员工账号和角色管理。"""
 
 from django.contrib.auth import get_user_model
-from django.contrib.auth.models import Group
-from django.db import transaction
-from django.db.models.functions import Trim
+from django.db import DatabaseError
 from rest_framework import serializers, viewsets
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import SAFE_METHODS
 from rest_framework.response import Response
 
-from botcore.api.operator_access import BACKOFFICE_ROLE_PERMISSIONS, has_superuser_session
+from botcore.api.operator_access import (
+    BACKOFFICE_ROLE_PERMISSIONS, SUBSCRIPTION_RESOLVER_GROUP, is_local_backoffice_request, is_named_staff_admin,
+)
 from botcore.api.pagination import StandardPagination
+from botcore.services.staff import StaffValidationError, active_superusers, save_staff
 
 
 ROLE_NAMES = tuple(BACKOFFICE_ROLE_PERMISSIONS)
@@ -20,6 +21,7 @@ class StaffSerializer(serializers.ModelSerializer):
     roles = serializers.ListField(
         child=serializers.ChoiceField(choices=ROLE_NAMES), required=False,
     )
+    can_resolve_subscriptions = serializers.BooleanField(required=False)
     password = serializers.CharField(write_only=True, required=False, min_length=10)
     name = serializers.CharField(source="first_name", required=False, allow_blank=True, max_length=150)
 
@@ -27,16 +29,16 @@ class StaffSerializer(serializers.ModelSerializer):
         model = get_user_model()
         fields = (
             "id", "username", "name", "email", "is_active", "is_superuser",
-            "roles", "password", "date_joined", "last_login",
+            "roles", "can_resolve_subscriptions", "password", "date_joined", "last_login",
         )
         read_only_fields = ("id", "date_joined", "last_login", "is_superuser")
         extra_kwargs = {"username": {"max_length": 150}}
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        data["roles"] = list(
-            instance.groups.filter(name__in=ROLE_NAMES).order_by("name").values_list("name", flat=True),
-        )
+        groups = {group.name for group in instance.groups.all()}
+        data["roles"] = sorted(groups.intersection(ROLE_NAMES))
+        data["can_resolve_subscriptions"] = SUBSCRIPTION_RESOLVER_GROUP in groups
         return data
 
     def validate_username(self, value):
@@ -51,47 +53,29 @@ class StaffSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         if self.instance is None and not attrs.get("password"):
             raise serializers.ValidationError({"password": "新员工必须设置初始密码。"})
+        if "can_resolve_subscriptions" in self.initial_data:
+            if type(self.initial_data["can_resolve_subscriptions"]) is not bool:
+                raise serializers.ValidationError({"can_resolve_subscriptions": "请明确选择是否授权。"})
+        else:
+            # 旧客户端未传授权字段时，表单解析产生的默认 false 不能触发撤权。
+            attrs.pop("can_resolve_subscriptions", None)
         return attrs
 
-    @transaction.atomic
+    def _save(self, instance, changes):
+        request = self.context["request"]
+        try:
+            return save_staff(
+                operator=request.user, local_access=is_local_backoffice_request(request._request),
+                target_id=instance.pk if instance else None, changes=changes,
+            )
+        except StaffValidationError as error:
+            raise serializers.ValidationError({error.field: str(error)}) from error
+
     def create(self, validated_data):
-        roles = validated_data.pop("roles", [])
-        password = validated_data.pop("password", None)
-        if not password:
-            raise serializers.ValidationError({"password": "新增员工必须设置密码。"})
-        user_model = get_user_model()
-        user = user_model.objects.create_user(password=password, is_staff=True, **validated_data)
-        self._save_roles(user, roles)
-        return user
+        return self._save(None, validated_data)
 
-    @transaction.atomic
     def update(self, instance, validated_data):
-        request = self.context.get("request")
-        if request is not None and request.user.pk == instance.pk and validated_data.get("is_active") is False:
-            raise serializers.ValidationError({"is_active": "不能停用当前登录账号。"})
-        if instance.is_superuser and validated_data.get("is_active") is False:
-            active_admins = get_user_model().objects.filter(is_superuser=True, is_active=True).exclude(pk=instance.pk).exists()
-            if not active_admins:
-                raise serializers.ValidationError({"is_active": "不能停用最后一个超级管理员。"})
-        roles = validated_data.pop("roles", serializers.empty)
-        password = validated_data.pop("password", serializers.empty)
-        for field, value in validated_data.items():
-            setattr(instance, field, value)
-        if password is not serializers.empty:
-            instance.set_password(password)
-        instance.is_staff = True
-        instance.save()
-        if roles is not serializers.empty:
-            self._save_roles(instance, roles)
-        return instance
-
-    @staticmethod
-    def _save_roles(user, roles):
-        groups = []
-        for name in roles:
-            group, _ = Group.objects.get_or_create(name=name)
-            groups.append(group)
-        user.groups.set(groups)
+        return self._save(instance, validated_data)
 
 
 class StaffViewSet(viewsets.ModelViewSet):
@@ -112,23 +96,28 @@ class StaffViewSet(viewsets.ModelViewSet):
     def get_paginated_response(self, data):
         response = super().get_paginated_response(data)
         # 首次创建提示取决于全体员工，不能随搜索结果或当前页改变。
-        response.data["has_active_superuser"] = (
-            self.get_queryset().filter(is_active=True, is_superuser=True)
-            .alias(login_name=Trim("username")).exclude(login_name="").exists()
-        )
+        response.data["has_active_superuser"] = active_superusers().exists()
+        response.data["can_manage_subscription_grants"] = is_named_staff_admin(self.request.user)
         return response
 
     def check_object_permissions(self, request, obj):
         super().check_object_permissions(request, obj)
-        if obj.is_superuser and request.method not in SAFE_METHODS and not has_superuser_session(request._request):
-            raise PermissionDenied("请登录员工超级管理员账号后再修改或停用超级管理员。")
+        if request.method not in SAFE_METHODS and not is_named_staff_admin(request.user):
+            if obj.is_superuser or any(group.name == SUBSCRIPTION_RESOLVER_GROUP for group in obj.groups.all()):
+                raise PermissionDenied("修改超级管理员或订阅资金授权账号需要登录员工超级管理员。")
+
+    def handle_exception(self, exc):
+        if isinstance(exc, DatabaseError) and self.request.method not in SAFE_METHODS:
+            return Response({"detail": "未能确认保存结果，请刷新并核对员工和权限。"}, status=503)
+        return super().handle_exception(exc)
 
     def destroy(self, request, *args, **kwargs):
         user = self.get_object()
-        if user.pk == request.user.pk:
-            return Response({"detail": "不能停用当前登录账号。"}, status=400)
-        if user.is_superuser and self.get_queryset().filter(is_active=True, is_superuser=True).count() <= 1:
-            return Response({"detail": "不能停用最后一个超级管理员。"}, status=400)
-        user.is_active = False
-        user.save(update_fields=["is_active"])
+        try:
+            save_staff(
+                operator=request.user, local_access=is_local_backoffice_request(request._request),
+                target_id=user.pk, changes={"is_active": False},
+            )
+        except StaffValidationError as error:
+            return Response({"detail": str(error)}, status=400)
         return Response(status=204)

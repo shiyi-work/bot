@@ -35,10 +35,11 @@ const status = shallowRef<SubscriptionStatus>();
 const applied = shallowRef('');
 const target = shallowRef<ShopSubscription>();
 const columns: TableColumnsType<ShopSubscription> = [
-  { key: 'product', title: '订阅套餐', width: 196 },
+  { key: 'product', title: '服务与最近购买', width: 196 },
   { key: 'owner', title: '机器人与用户', width: 204 },
   { key: 'status', title: '状态', width: 92 },
   { key: 'period', title: '有效期（北京时间）', width: 218 },
+  { key: 'terms', title: '分段权益（北京时间）', width: 245 },
   { key: 'order', title: '最近订单', width: 230 },
   { key: 'action', title: '操作', width: 110, fixed: 'right' },
 ];
@@ -110,9 +111,7 @@ onActivated(() => {
 <template>
   <ManagementPage title="商品订阅">
     <template #description>
-      <p>
-        查看用户的套餐和到期时间。有效期内续订从原到期时间顺延，过期后重新计时。
-      </p>
+      <p>续订自原有效期结束时生效。分段权益按下单时的套餐和额度显示。</p>
     </template>
     <Alert
       v-if="!allowed"
@@ -177,7 +176,7 @@ onActivated(() => {
         :data-source="items"
         :loading="loading"
         row-key="id"
-        :scroll="{ x: 1050 }"
+        :scroll="{ x: 1295 }"
         :locale="{
           emptyText:
             selected || applied || status
@@ -195,10 +194,19 @@ onActivated(() => {
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'product'">
+            <div
+              v-if="record.service_name"
+              class="break-all text-muted-foreground text-xs"
+            >
+              {{ record.service_name }} · #{{ record.service }}
+            </div>
             <div class="break-all font-medium">{{ record.product_name }}</div>
             <span class="text-xs text-muted-foreground">
               最近购买 {{ record.subscription_days }} 天 ×
               {{ record.latest_quantity }} 份
+              <template v-if="record.reminder_limit">
+                · {{ record.reminder_limit }} 条</template
+              >
             </span>
           </template>
           <template v-else-if="column.key === 'owner'">
@@ -222,6 +230,68 @@ onActivated(() => {
               自
               {{ formatCommerceTime(record.starts_at, 'YYYY-MM-DD HH:mm:ss') }}
             </div>
+          </template>
+          <template v-else-if="column.key === 'terms'">
+            <div v-if="record.current_product_name" class="term">
+              <div>
+                当前 · {{ record.current_product_name
+                }}<strong v-if="record.current_reminder_limit">
+                  · {{ record.current_reminder_limit }} 条</strong
+                >
+              </div>
+              <div
+                v-if="record.current_starts_at && record.current_expires_at"
+                class="tabular-nums text-muted-foreground text-xs"
+              >
+                自
+                {{
+                  formatCommerceTime(
+                    record.current_starts_at,
+                    'YYYY-MM-DD HH:mm:ss',
+                  )
+                }}<br />
+                至
+                {{
+                  formatCommerceTime(
+                    record.current_expires_at,
+                    'YYYY-MM-DD HH:mm:ss',
+                  )
+                }}
+              </div>
+            </div>
+            <div v-if="record.next_product_name" class="term">
+              <div>
+                下一档 · {{ record.next_product_name
+                }}<strong v-if="record.next_reminder_limit">
+                  · {{ record.next_reminder_limit }} 条</strong
+                >
+              </div>
+              <div
+                v-if="record.next_starts_at && record.next_expires_at"
+                class="tabular-nums text-muted-foreground text-xs"
+              >
+                自
+                {{
+                  formatCommerceTime(
+                    record.next_starts_at,
+                    'YYYY-MM-DD HH:mm:ss',
+                  )
+                }}<br />
+                至
+                {{
+                  formatCommerceTime(
+                    record.next_expires_at,
+                    'YYYY-MM-DD HH:mm:ss',
+                  )
+                }}
+              </div>
+            </div>
+            <span
+              v-if="!record.current_product_name && !record.next_product_name"
+              class="text-muted-foreground"
+            >
+              {{ record.service ? '暂无生效或待生效时段' : '—' }}
+            </span>
           </template>
           <template v-else-if="column.key === 'order'">
             <span class="break-all font-mono text-xs">{{
@@ -256,3 +326,14 @@ onActivated(() => {
     </Card>
   </ManagementPage>
 </template>
+
+<style scoped>
+.term {
+  overflow-wrap: anywhere;
+}
+.term + .term {
+  padding-top: 0.5rem;
+  margin-top: 0.5rem;
+  border-top: 1px solid var(--bot-border);
+}
+</style>

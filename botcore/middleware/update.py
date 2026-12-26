@@ -29,6 +29,7 @@ COMMAND_LABELS = {
     "/888": "888 价格监控", "/uprice": "查询实时 U 价",
     "/start": "开始会话", "/id": "查询用户 ID", "/chatid": "查询会话 ID", "/monitor": "查询监听快照",
     "/shop_recharge": "商城充值", "/cdk": "CDK 兑换", "/cancel": "取消操作",
+    "/reminders": "私人定时提醒",
 }
 MESSAGE_LABELS = {
     "users_shared": "分享用户", "user_shared": "分享用户", "chat_shared": "分享群组或频道",

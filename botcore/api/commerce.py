@@ -22,7 +22,7 @@ from botcore.api.order_handling import order_handling_response
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER
 from botcore.commerce.handling import HANDLING_CAPABILITIES
 from botcore.commerce.models import ShopLedgerEntry, ShopOrder
-from botcore.commerce.services import ShopError, mark_order_delivered
+from botcore.commerce.services import ShopError, format_sun, mark_order_delivered
 from botcore.tron.persistence import reserve_sqlite_write
 
 # Telegram 订单号省略了连字符，后台同时接受两种完整表示。
@@ -52,6 +52,13 @@ class ShopOrderSerializer(serializers.ModelSerializer):
         if not instance.subscription_days:
             for field in SUBSCRIPTION_FIELDS:
                 del data[field]
+        if instance.service_id is not None:
+            hold = getattr(instance, "hold", None)
+            data.update(
+                service=instance.service_id, reminder_limit=instance.reminder_limit,
+                hold_status=hold.status if hold else None,
+                hold_amount=format_sun(hold.amount_sun) if hold else None,
+            )
         return data
 
 
@@ -62,7 +69,10 @@ class ShopOrderDetailSerializer(ShopOrderSerializer):
         fields = (*ShopOrderSerializer.Meta.fields, "ledger")
 
     def get_ledger(self, order):
-        if order.payment_channel != ShopOrder.PaymentChannel.BALANCE:
+        if (
+            order.payment_channel != ShopOrder.PaymentChannel.BALANCE
+            or order.status not in (ShopOrder.Status.PAID, ShopOrder.Status.DELIVERED)
+        ):
             return None
         return ledger_snapshot(
             account_id=order.account_id, kind=ShopLedgerEntry.Kind.ORDER, reference=str(order.public_id),
@@ -75,10 +85,11 @@ class OrderFilters(CommerceFilters):
 
 
 def shop_order_queryset(filters=None):
-    orders = ShopOrder.objects.select_related("account__bot", "account__user").only(
+    orders = ShopOrder.objects.select_related("account__bot", "account__user", "hold").only(
         "public_id", "account__bot__name", "account__telegram_bot_id", "account__user__telegram_id",
         "product_name", "quantity", "currency", "unit_price_sun", "total_sun", "status", "created_at", "delivered_at",
         "payment_channel", "handling_status", "handling_version", *SUBSCRIPTION_FIELDS,
+        "service_id", "reminder_limit", "hold__status", "hold__amount_sun",
     )
     if not filters:
         return orders
@@ -145,5 +156,7 @@ class ShopOrderViewSet(viewsets.ReadOnlyModelViewSet):
             try:
                 order = mark_order_delivered(bot_id=confirmation.validated_data["bot"], public_id=UUID(public_id))
             except ShopError as error:
+                if error.code != "missing_order":
+                    return Response({"detail": str(error)}, status=409)
                 raise NotFound(str(error)) from error
             return Response(self.get_serializer(self.get_queryset().get(pk=order.pk)).data)

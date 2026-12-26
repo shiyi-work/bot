@@ -7,16 +7,19 @@ from django.db.migrations.recorder import MigrationRecorder
 from django.test import TransactionTestCase
 
 from botcore.api.operator_access import (
+    BACKOFFICE_GROUP_PERMISSIONS,
     BACKOFFICE_ROLE_PERMISSIONS,
     COMMERCE_REVIEWER_GROUP,
+    SUBSCRIPTION_RESOLVER_GROUP,
     backoffice_user_capabilities,
+    can_resolve_subscriptions,
     can_review_commerce,
 )
 
 
 class BackofficeGroupSeedTests(TransactionTestCase):
     def test_migrate_initializes_groups_without_changing_history_or_existing_memberships(self):
-        role_names = tuple(BACKOFFICE_ROLE_PERMISSIONS)
+        role_names = tuple(BACKOFFICE_GROUP_PERMISSIONS)
         reviewer_group = Group.objects.get(name=COMMERCE_REVIEWER_GROUP)
         unrelated_group = Group.objects.create(name="现有工作组")
         reviewer = get_user_model().objects.create_user(username="existing-reviewer", is_staff=True)
@@ -33,10 +36,27 @@ class BackofficeGroupSeedTests(TransactionTestCase):
             )
             self.assertEqual(
                 dict(Group.objects.filter(name__in=role_names).values_list("name", "permissions__codename")),
-                BACKOFFICE_ROLE_PERMISSIONS,
+                BACKOFFICE_GROUP_PERMISSIONS,
             )
             self.assertTrue(can_review_commerce(reviewer))
+            self.assertFalse(can_resolve_subscriptions(reviewer))
             self.assertEqual(recorder.applied_migrations(), applied)
+
+    def test_unmarked_existing_funds_group_is_not_promoted(self):
+        group = Group.objects.get(name=SUBSCRIPTION_RESOLVER_GROUP)
+        group.permissions.clear()
+        employee = get_user_model().objects.create_user("existing-employee", is_staff=True)
+        employee.groups.add(group)
+        with self.assertRaisesRegex(CommandError, "后台角色组.*冲突"):
+            call_command("migrate", interactive=False, verbosity=0)
+        self.assertFalse(can_resolve_subscriptions(employee))
+        self.assertEqual(employee.groups.get(), group)
+        self.assertFalse(group.permissions.exists())
+        group.name = "原有工作组"
+        group.save(update_fields=["name"])
+        call_command("migrate", interactive=False, verbosity=0)
+        self.assertFalse(can_resolve_subscriptions(employee))
+        self.assertFalse(Group.objects.get(name=SUBSCRIPTION_RESOLVER_GROUP).user_set.exists())
 
     def test_legacy_exact_name_never_grants_role_and_can_be_renamed(self):
         role_names = tuple(BACKOFFICE_ROLE_PERMISSIONS)

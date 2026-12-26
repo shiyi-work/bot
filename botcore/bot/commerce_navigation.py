@@ -34,10 +34,18 @@ def subscription_term(days: int, quantity: int) -> str:
 
 def order_subscription_text(order: ShopOrder) -> str:
     """只展示本订单购买的时段，之后的续订不改写旧回执。"""
+    if order.status == "pending":
+        hold = order.hold
+        if hold.status == "manual":
+            return f"已转人工核实，原款继续冻结。转人工时间：{subscription_time(hold.manual_at)}"
+        return f"正在核实开通，暂未扣款。自动核实截止：{subscription_time(hold.deadline)}"
+    if order.status == "failed":
+        return "已确认未开通，冻结已解除，未扣款。"
+    limit = f"\n本单提醒额度：{order.reminder_limit} 条" if order.reminder_limit else ""
     return (
         f"订阅时长：{subscription_term(order.subscription_days, order.quantity)}\n"
         f"本单生效：{subscription_time(order.subscription_starts_at)}\n"
-        f"本单到期：{subscription_time(order.subscription_expires_at)}"
+        f"本单到期：{subscription_time(order.subscription_expires_at)}{limit}"
     )
 
 

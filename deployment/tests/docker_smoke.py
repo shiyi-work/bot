@@ -15,25 +15,36 @@ import tempfile
 import textwrap
 import time
 import tomllib
+from dataclasses import dataclass
 from functools import partial
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-from build_fuwu_release import (
-    REQUIRED_FILES,
-    RUNTIME_ROOTS,
-    build_release,
-    validate_path,
-)
+from build_fuwu_release import build_release, source_files
 
-BASELINE = "1.3.0"
-INCOMPATIBLE = ("2.4.0", "2.3.0", "2.2.0", "2.1.0", "2.0.0", "1.9.0", "1.8.0", "1.7.0", "1.6.0", "1.5.1", "1.5.0", "1.4.0", "1.2.0", "1.1.0", "1.0.2", "1.0.0", "0.8.1")
-CANDIDATE = "2.5.0"
-COMPATIBLE = "2.5.1"
-CORRUPT = "2.5.2"
-BROKEN = "2.5.3"
+
+@dataclass(frozen=True)
+class ReleaseMatrix:
+    baseline: str
+    candidate: str
+    compatible: str
+    corrupt: str
+    broken: str
+    incompatible: tuple[str, ...] = ()
+
+
+# 历史清单只由对应标签的打包器和托管镜像演练，当前更新器必须保留历史摘要校验。
+HISTORY_23 = ReleaseMatrix(
+    "1.3.0", "2.3.0", "2.3.1", "2.3.2", "2.3.3",
+    ("2.2.0", "2.1.0", "2.0.0", "1.9.0", "1.8.0", "1.7.0", "1.6.0", "1.5.1",
+     "1.5.0", "1.4.0", "1.2.0", "1.1.0", "1.0.2", "1.0.0", "0.8.1"),
+)
+HISTORY_25 = ReleaseMatrix(
+    "1.3.0", "2.5.0", "2.5.1", "2.5.2", "2.5.3", ("2.4.0", "2.3.0", *HISTORY_23.incompatible),
+)
+CURRENT = ReleaseMatrix("2.7.7", "2.7.8", "2.7.9", "2.8.0", "2.8.1")
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000
@@ -54,33 +65,19 @@ def candidate_release(
     frontend_dist: Path,
     version: str,
     *,
+    revision: str,
     broken_migration: bool = False,
 ) -> dict:
     source = temporary / f"source-{version}"
     source.mkdir()
-    tracked_paths = (
-        subprocess.check_output(
-            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            cwd=ROOT,
-        )
-        .decode()
-        .split("\0")
-    )
-    for relative in sorted(set(filter(None, tracked_paths))):
-        path = PurePosixPath(relative)
-        included = relative in REQUIRED_FILES or (
-            path.parts[0] in RUNTIME_ROOTS and path.suffix == ".py"
-        )
-        if not included or "tests" in path.parts or path.name.startswith("test_"):
-            continue
-        original = ROOT / relative
-        if original.is_symlink():
-            raise RuntimeError("Candidate runtime contains a symbolic link.")
-        if original.is_file():
-            validate_path(path)
-            target = source / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(original, target)
+    # 合成样本只能改写候选提交的发行文件，不允许掺入未跟踪文件和后续工作树改动。
+    files = source_files(ROOT, revision)
+    files["frontend/LICENSE"] = files.pop("frontend-dist/LICENSE")
+    for relative, (content, mode) in files.items():
+        target = source / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        target.chmod(mode)
 
     project = source / "pyproject.toml"
     definition = project.read_text()
@@ -165,16 +162,18 @@ def fixture_release(
     }
 
 
-def smoke_candidate(temporary: Path, fixture: Path, frontend_dist: Path, env: dict[str, str]) -> dict:
+def smoke_candidate(
+    temporary: Path, fixture: Path, frontend_dist: Path, env: dict[str, str], expected: str = CURRENT.candidate,
+) -> dict:
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     project = subprocess.check_output(["git", "show", f"{revision}:pyproject.toml"], cwd=ROOT, text=True)
     version = tomllib.loads(project)["project"]["version"]
-    if version != CANDIDATE:
-        raise RuntimeError(f"当前提交版本 {version} 与冒烟候选 {CANDIDATE} 不一致。")
+    if version != expected:
+        raise RuntimeError(f"当前提交版本 {version} 与冒烟候选 {expected} 不一致。")
     # 候选必须使用发行流程的原始归档，不能用临时改写版本的样本替代。
     env["BOT_SMOKE_CANDIDATE_INDEX_SHA256"] = hashlib.sha256((frontend_dist / "index.html").read_bytes()).hexdigest()
-    release = fixture_release(temporary, fixture, frontend_dist, CANDIDATE, ROOT, revision, mark_index=False)
-    archive = fixture / CANDIDATE / f"bot-python-{CANDIDATE}.tar.gz"
+    release = fixture_release(temporary, fixture, frontend_dist, expected, ROOT, revision, mark_index=False)
+    archive = fixture / expected / f"bot-python-{expected}.tar.gz"
     with archive.open("rb") as bundle:
         print(f"候选制品 SHA256 {hashlib.file_digest(bundle, 'sha256').hexdigest()}", flush=True)
     return release
@@ -238,19 +237,24 @@ def wait_for_version(base: str, version: str) -> None:
     raise RuntimeError(f"Docker did not report a healthy version {version}.")
 
 
-def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
+def smoke(
+    port: int, frontend_dist: Path, chrome: str, *, matrix: ReleaseMatrix = CURRENT, image: str = "",
+) -> None:
     base = f"http://127.0.0.1:{port}"
     project = f"bot-release-smoke-{secrets.token_hex(6)}"
     env = {
-        **os.environ,
+        **{
+            key: value for key, value in os.environ.items()
+            if not key.startswith(("PRIVATE_NOTICE_", "TRON_", "REDIS_", "COMPOSE_", "BOT_SMOKE_"))
+        },
         "BOT_HTTP_PORT": str(port),
-        "BOT_INITIAL_VERSION": BASELINE,
+        "BOT_INITIAL_VERSION": matrix.baseline,
         "BOT_ALLOW_MAINTENANCE_MIGRATIONS": "1",  # 历史大版本跨越多次不兼容改表。
         "BOT_RELEASE_URL": FIXTURE_SOURCE,
         "BOT_SECRET_KEY": secrets.token_urlsafe(48),
         "BOT_ALLOWED_HOSTS": "",
         "BOT_SMOKE_RECORD": RECORD,
-        "BOT_SMOKE_CANDIDATE": CANDIDATE,
+        "BOT_SMOKE_CANDIDATE": matrix.candidate,
         "BOT_SMOKE_CANDIDATE_INDEX_SHA256": "",
         "CONFIG_ENCRYPTION_KEY": secrets.token_urlsafe(48),
         "DJANGO_SUPERUSER_USERNAME": "smoke-admin",
@@ -286,17 +290,16 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
         served = temporary / "www"
         fixture = served / "api/downloads/bot"
         fixture.mkdir(parents=True)
-        baseline = tagged_release(temporary, fixture, frontend_dist, BASELINE)
-        incompatible = [tagged_release(temporary, fixture, frontend_dist, version) for version in INCOMPATIBLE]
-        candidate = smoke_candidate(temporary, fixture, frontend_dist, env)
-        compatible = candidate_release(temporary, fixture, frontend_dist, COMPATIBLE)
-        corrupt = candidate_release(temporary, fixture, frontend_dist, CORRUPT)
-        broken = candidate_release(
-            temporary, fixture, frontend_dist, BROKEN, broken_migration=True
-        )
+        candidate = smoke_candidate(temporary, fixture, frontend_dist, env, matrix.candidate)
+        baseline = tagged_release(temporary, fixture, frontend_dist, matrix.baseline)
+        incompatible = [tagged_release(temporary, fixture, frontend_dist, version) for version in matrix.incompatible]
+        synthetic = partial(candidate_release, temporary, fixture, frontend_dist, revision=candidate["revision"])
+        compatible = synthetic(matrix.compatible)
+        corrupt = synthetic(matrix.corrupt)
+        broken = synthetic(matrix.broken, broken_migration=True)
         for release in (baseline, *incompatible, candidate, compatible, corrupt, broken):
             print(f"本地制品 {release['version']} revision={release['revision']}", flush=True)
-        corrupted_bundle = fixture / CORRUPT / f"bot-python-{CORRUPT}.tar.gz"
+        corrupted_bundle = fixture / matrix.corrupt / f"bot-python-{matrix.corrupt}.tar.gz"
         corrupted_bundle.write_bytes(b"invalid fixture")
         releases = [candidate, baseline, *incompatible]
         publish_index(fixture, releases)
@@ -327,16 +330,20 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                                 "retries": 10,
                             },
                         },
-                        "bot": {"depends_on": {"fixture": {"condition": "service_healthy"}}},
+                        "bot": {
+                            **({"image": image} if image else {}),
+                            "depends_on": {"fixture": {"condition": "service_healthy"}},
+                        },
                     }
                 }
             )
         )
         compose = [*command, "-f", str(override)]
         try:
-            run([*compose, "up", "-d", "--build", "--wait", "--wait-timeout", "300", "bot"])
-            wait_for_version(base, BASELINE)
-            print(f"本地 Fuwu 制品 v{BASELINE} 已启动。", flush=True)
+            build = ["--no-build", "--pull", "never"] if image else ["--build"]
+            run([*compose, "up", "-d", *build, "--wait", "--wait-timeout", "300", "bot"])
+            wait_for_version(base, matrix.baseline)
+            print(f"本地 Fuwu 制品 v{matrix.baseline} 已启动。", flush=True)
             manage = [*compose, "exec", "-T"]
             run(
                 [
@@ -387,6 +394,10 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                     tx_id = "ab" * 32
                     address = hex_to_address("41" + "00" * 19 + "01")
                     recharge = ShopRechargeRequest.objects.create(account=account, tx_id=tx_id, receiving_address=address)
+                    # 旧库由 0034 迁移生成单号。在已应用 0034 的基线上模拟同结构的历史申请。
+                    if hasattr(recharge, "order_number"):
+                        recharge.order_number = "RCL" + str(recharge.pk)
+                        recharge.save(update_fields=["order_number"])
                     TronTransferEvent.objects.create(
                         tx_id=tx_id, event_index=4, block_number=100, currency="TRX",
                         from_address=hex_to_address("41" + "00" * 20), to_address=address,
@@ -397,7 +408,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
             ).stdout.split()
             if len(receipt_ids) != 2 or not all(value.isdecimal() and int(value) > 0 for value in receipt_ids):
                 raise RuntimeError("未能读取升级前的机器人和充值申请编号。")
-            # 0034 迁移根据旧申请主键生成订单号，升级后在指定机器人的充值页核对。
+            # 按旧申请主键核对升级后的历史订单。
             env["BOT_SMOKE_REVIEW_BOT"] = receipt_ids[0]
             env["BOT_SMOKE_REVIEW_ORDER"] = f"RCL{receipt_ids[1]}"
             browser = [
@@ -405,13 +416,14 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 str(Path(__file__).with_name("docker_smoke_browser.mjs")),
                 base,
             ]
-            run([*browser, BASELINE, CANDIDATE, "upgrade"], timeout=240)
+            run([*browser, matrix.baseline, matrix.candidate, "upgrade"], timeout=240)
             run([*shell, textwrap.dedent("""\
                 from datetime import timedelta
 
                 from django.utils import timezone
                 from botcore.commerce.auto_recharge import credit_confirmed_recharge
-                from botcore.commerce.recharges import ShopRechargeRequest
+                from botcore.commerce.models import ShopLedgerEntry
+                from botcore.commerce.recharges import ShopRechargeRequest, confirm_recharge
                 from botcore.models import TelegramBotUser, TelegramUser
                 from botcore.tron.addresses import hex_to_address
                 from botcore.tron.confirmed_receipts import ConfirmedReceipt
@@ -419,6 +431,12 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 legacy = ShopRechargeRequest.objects.get()
                 assert legacy.order_number == f"RCL{legacy.pk}" and not legacy.is_automatic
                 assert legacy.status == ShopRechargeRequest.Status.CREDITED
+                assert legacy.reviewed_by.is_superuser and legacy.reviewed_by.is_staff and legacy.reviewed_at
+                assert confirm_recharge(legacy.pk, event_index=4, reviewed_by=legacy.reviewed_by, verified=True) == legacy
+                entry = ShopLedgerEntry.objects.get()
+                assert entry.kind == "recharge" and entry.account_id == legacy.account_id
+                assert entry.reference == f"tron:{legacy.tx_id}:4" and entry.amount_sun == legacy.amount_sun
+                print("历史申请复核", legacy.order_number, legacy.status, entry.kind, entry.amount_sun, "单笔流水")
                 # 隔离账本用合成固化凭证验证新订单、余额和待发通知可以一起跨版本保留。
                 order = legacy.account.recharges.create(
                     receiving_address=legacy.receiving_address, currency="TRX",
@@ -472,13 +490,13 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
             # 同迁移图可以回退，缺少已应用迁移的旧版仍须拒绝。
             releases.insert(0, compatible)
             publish_index(fixture, releases)
-            run([*browser, CANDIDATE, COMPATIBLE, "switch"], timeout=240)
-            for target in (BASELINE, *INCOMPATIBLE):
-                run([*browser, CANDIDATE, target, "incompatible"], timeout=240)
+            run([*browser, matrix.candidate, matrix.compatible, "switch"], timeout=240)
+            for target in (matrix.baseline, *matrix.incompatible):
+                run([*browser, matrix.candidate, target, "incompatible"], timeout=240)
             publish_index(fixture, [corrupt, *releases])
-            run([*browser, CANDIDATE, CORRUPT, "corrupt"], timeout=240)
+            run([*browser, matrix.candidate, matrix.corrupt, "corrupt"], timeout=240)
             publish_index(fixture, [broken, *releases])
-            run([*browser, CANDIDATE, BROKEN, "migration"], timeout=240)
+            run([*browser, matrix.candidate, matrix.broken, "migration"], timeout=240)
             run([*shell, textwrap.dedent(f"""\
                 from decimal import Decimal
 
@@ -487,7 +505,7 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
                 from botcore.models import TelegramBotUser
 
                 legacy = ShopRechargeRequest.objects.get(tx_id="ab" * 32)
-                assert legacy.order_number == f"RCL{{legacy.pk}}" and not legacy.is_automatic
+                assert legacy.order_number == "RCL" + str(legacy.pk) and not legacy.is_automatic
                 assert legacy.status == ShopRechargeRequest.Status.CREDITED
                 order = ShopRechargeRequest.objects.get(tx_id="cd" * 32)
                 assert order.status == ShopRechargeRequest.Status.CREDITED and order.is_automatic
@@ -522,7 +540,8 @@ def smoke(port: int, frontend_dist: Path, chrome: str) -> None:
             run([*compose, "logs", "--tail", "100", "bot"], check=False)
             raise
         finally:
-            run([*compose, "down", "--volumes", "--remove-orphans", "--rmi", "local"])
+            remove_images = [] if image else ["--rmi", "local"]
+            run([*compose, "down", "--volumes", "--remove-orphans", *remove_images])
 
 
 def main() -> None:
@@ -536,8 +555,9 @@ def main() -> None:
         default="",
         help="Chrome path when Playwright Chromium is unavailable",
     )
+    parser.add_argument("--image", default="", help="复用预先构建的本地托管镜像，禁止拉取和删除镜像。")
     args = parser.parse_args()
-    smoke(args.port, args.frontend_dist.resolve(), args.chrome)
+    smoke(args.port, args.frontend_dist.resolve(), args.chrome, image=args.image)
 
 
 if __name__ == "__main__":

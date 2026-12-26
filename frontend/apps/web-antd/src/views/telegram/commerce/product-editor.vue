@@ -8,6 +8,7 @@ import type {
   ProductFields,
   ProductKind,
 } from '#/api/commerce-products';
+import type { CommerceService } from '#/api/commerce-services';
 
 import {
   computed,
@@ -42,9 +43,12 @@ import { useAuthStore } from '#/store';
 import { isCommerceAmount } from './commerce-amount';
 import { createRequestId } from './commerce-request-id';
 import ProductBotSelect from './product-bot-select.vue';
+import { serviceBlocker, useServiceAccess } from './product-service-access';
+import ProductServices from './product-services.vue';
 
 const props = defineProps<{
   initialBot?: EntityOption;
+  initialService?: CommerceService;
   target?: CommerceProduct;
 }>();
 const emit = defineEmits<{
@@ -54,25 +58,31 @@ const emit = defineEmits<{
 }>();
 const auth = useAuthStore();
 const viewer = auth.session?.user?.id;
+const serviceAccess = useServiceAccess();
 const allowed = computed(
   () =>
-    auth.session?.user?.id === viewer && auth.can('commerce.products.manage'),
+    auth.session?.user?.id === viewer &&
+    auth.can('commerce.products.manage') &&
+    (!props.target?.service || serviceAccess.value),
 );
 const lifetime = new AbortController();
 const current = shallowRef<CommerceProduct>();
 const bot = shallowRef(props.initialBot);
+const service = shallowRef(props.initialService);
+const picking = shallowRef(false);
 const maxRow = 2_147_483_647;
 const maxPosition = 8;
 const draft = reactive({
   cdk_enabled: false,
   currency: 'USDT' as CommerceCurrency,
-  days: '30',
+  days: props.initialService ? '1' : '30',
   description: '',
-  enabled: true,
-  kind: 'ordinary' as ProductKind,
+  enabled: !props.initialService,
+  kind: (props.initialService ? 'subscription' : 'ordinary') as ProductKind,
   name: '',
   position: undefined as number | undefined,
   price: '',
+  reminderLimit: '',
   row: undefined as number | undefined,
   stock: '',
 });
@@ -85,6 +95,33 @@ const replay = shallowRef<NewProduct>();
 const locked = computed(() => saving.value || stale.value || !!replay.value);
 const subscription = computed(() => draft.kind === 'subscription');
 const attempted = shallowRef(false);
+const serviceKind = computed(
+  () => current.value?.service_kind ?? service.value?.kind,
+);
+const linked = computed(() => !!current.value?.service || !!service.value);
+const blocked = computed(() => {
+  if (current.value) return serviceBlocker(current.value);
+  if (service.value?.kind === 'external') return '外部服务待接入';
+  if (service.value && !service.value.enabled) return '服务已停用';
+  return '';
+});
+
+function chooseService(item?: CommerceService) {
+  if (locked.value || props.target || !serviceAccess.value) return;
+  if (item && item.bot !== bot.value?.value) return;
+  service.value = item;
+  picking.value = false;
+  draft.enabled = false;
+  draft.reminderLimit = '';
+  draft.cdk_enabled = false;
+}
+
+watch(
+  () => draft.kind,
+  () => {
+    if (!props.target && !subscription.value && service.value) chooseService();
+  },
+);
 
 // 数字输入框默认在失焦时把越界值改成边界值，位置无效时应由用户重新指定。
 function parseCoordinate(text: string, max: number) {
@@ -94,8 +131,9 @@ function parseCoordinate(text: string, max: number) {
 
 watch(
   () => bot.value?.value,
-  async (selected, _, onCleanup) => {
+  async (selected, previous, onCleanup) => {
     if (props.target || !allowed.value) return;
+    if (previous && service.value) chooseService();
     draft.row = undefined;
     draft.position = undefined;
     error.value = '';
@@ -149,6 +187,26 @@ const validation = computed(() => {
   if (!isValidOptionalInteger(draft.stock)) {
     return '库存请留空或填写 0 至 2147483647 的整数。';
   }
+  if (linked.value) {
+    if (!subscription.value || !serviceAccess.value)
+      return '当前账号无法管理订阅服务，请重新登录。';
+    if (service.value && service.value.bot !== bot.value.value)
+      return '请重新选择当前机器人的服务。';
+    if (
+      serviceKind.value === 'reminder' &&
+      !parseCoordinate(draft.reminderLimit, 10_000)
+    )
+      return '同时启用的提醒上限应为 1 至 10000 的整数。';
+    if (blocked.value && draft.enabled)
+      return `${blocked.value}，仅可保存下架套餐。`;
+    if (serviceKind.value === 'external' && draft.cdk_enabled)
+      return '外部服务暂不支持商品码兑换。';
+  }
+  if (
+    draft.stock !== '' &&
+    Number(draft.stock) < (current.value?.reserved_stock ?? 0)
+  )
+    return '库存不能低于已预留的份数。';
   return '';
 });
 
@@ -162,6 +220,9 @@ const fields = computed<ProductFields>(() => ({
   name: draft.name.trim(),
   position: Number(draft.position),
   price: draft.price.trim(),
+  ...(serviceKind.value === 'reminder'
+    ? { reminder_limit: Number(draft.reminderLimit) }
+    : {}),
   row: Number(draft.row),
   stock: draft.stock === '' ? null : Number(draft.stock),
   subscription_days: subscription.value ? Number(draft.days) : 0,
@@ -179,6 +240,7 @@ async function load() {
     if (
       product.id !== target.id ||
       product.bot !== target.bot ||
+      (product.service ?? null) !== (target.service ?? null) ||
       !product.version
     ) {
       throw new BotApiError(
@@ -201,6 +263,7 @@ async function load() {
       name: product.name,
       position: product.position,
       price: product.price,
+      reminderLimit: String(product.reminder_limit ?? ''),
       row: product.row,
       stock: product.stock === null ? '' : String(product.stock),
     });
@@ -239,6 +302,7 @@ async function save() {
         ...fields.value,
         bot: selected,
         request_id: createRequestId(),
+        ...(service.value ? { service: service.value.id } : {}),
       };
       result = await createCommerceProductApi(replay.value);
     }
@@ -247,6 +311,8 @@ async function save() {
       !result.version ||
       !result.id ||
       result.bot !== selected ||
+      (result.service ?? null) !==
+        (previous?.service ?? service.value?.id ?? null) ||
       (previous && result.id !== previous.id)
     ) {
       throw new Error('商品保存结果与目标不一致');
@@ -304,7 +370,7 @@ onBeforeUnmount(() => lifetime.abort());
       <template v-if="!target || current">
         <div class="field">
           <span>所属机器人</span>
-          <div v-if="current" class="break-all font-medium">
+          <div v-if="current || initialService" class="break-all font-medium">
             {{ bot?.label }}
           </div>
           <ProductBotSelect v-else v-model="bot" :disabled="locked" />
@@ -367,7 +433,7 @@ onBeforeUnmount(() => lifetime.abort());
             aria-label="商品类型"
             role="radiogroup"
             block
-            :disabled="locked || !!target"
+            :disabled="locked || !!target || !!initialService"
             :options="[
               { label: '普通商品', value: 'ordinary' },
               { label: '订阅套餐', value: 'subscription' },
@@ -375,6 +441,50 @@ onBeforeUnmount(() => lifetime.abort());
           />
           <span v-if="!target" class="hint"
             >保存后无法更换机器人或商品类型。</span
+          >
+        </div>
+        <div
+          v-if="subscription && (linked || (!target && serviceAccess))"
+          class="field"
+        >
+          <span>关联服务</span>
+          <div class="flex flex-wrap items-center gap-2">
+            <strong v-if="linked" class="break-all">{{
+              current?.service_name ?? service?.name
+            }}</strong>
+            <span v-else class="hint">未绑定时只记录订阅期限。</span>
+            <Button
+              v-if="!target && !initialService"
+              size="small"
+              :disabled="locked || !bot"
+              @click="picking = true"
+            >
+              {{ service ? '更换服务' : '选择服务' }}
+            </Button>
+          </div>
+          <span v-if="linked" class="hint"
+            >保存后不能更换服务。新套餐默认下架，可在商品列表中批量上架。</span
+          >
+          <Alert
+            v-if="blocked"
+            type="info"
+            show-icon
+            :message="`${blocked}，仅可保存下架套餐。`"
+          />
+        </div>
+        <div v-if="subscription && serviceKind === 'reminder'" class="field">
+          <label for="product-reminder-limit">同时启用的提醒上限</label>
+          <Input
+            id="product-reminder-limit"
+            v-model:value="draft.reminderLimit"
+            aria-label="同时启用的提醒上限"
+            inputmode="numeric"
+            addon-after="条"
+            :disabled="locked"
+            placeholder="1–10000"
+          />
+          <span class="hint"
+            >每名买家在此机器人下独立计数。续订延长时间，额度不叠加，改额不影响已购时段。</span
           >
         </div>
         <div v-if="subscription" class="field">
@@ -424,6 +534,9 @@ onBeforeUnmount(() => lifetime.abort());
               :disabled="locked"
               placeholder="留空不限，0 表示售罄"
             />
+            <span v-if="current?.reserved_stock" class="hint"
+              >已预留 {{ current.reserved_stock }} 份</span
+            >
           </div>
         </div>
         <div class="field">
@@ -444,13 +557,13 @@ onBeforeUnmount(() => lifetime.abort());
           <Switch
             v-model:checked="draft.enabled"
             aria-label="上架销售"
-            :disabled="locked"
+            :disabled="locked || (!!blocked && !draft.enabled)"
           />
           上架销售
           <Switch
             v-model:checked="draft.cdk_enabled"
             aria-label="商品码兑换"
-            :disabled="locked"
+            :disabled="locked || serviceKind === 'external'"
             class="ml-4"
           />
           商品码兑换
@@ -483,6 +596,14 @@ onBeforeUnmount(() => lifetime.abort());
       </Button>
     </template>
   </Modal>
+  <ProductServices
+    v-if="picking && bot && allowed && serviceAccess"
+    picking
+    :initial-bot="bot"
+    @close="picking = false"
+    @choose="chooseService"
+    @changed="emit('refresh')"
+  />
 </template>
 
 <style scoped>

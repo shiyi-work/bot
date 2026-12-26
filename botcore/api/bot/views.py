@@ -37,7 +37,8 @@ from botcore.api.operator_access import backoffice_request_capabilities, has_sup
 from botcore.bot.admin_operations import clone_bot, lock_button_bots, save_button_preset
 from botcore.bot.button_presets import SUBMENU_PRESETS
 from botcore.bot.polling_status import polling_key
-from botcore.commerce.models import ShopLedgerEntry
+from botcore.commerce.models import ShopCurrency, ShopLedgerEntry
+from botcore.commerce.services import frozen_balance_query
 from botcore.models import (
     NetworkHeartbeat,
     TelegramBot,
@@ -282,7 +283,7 @@ def _bot_directory_rows(queryset, bot_id, *identity_fields):
     )
 
 
-def _wallet_balance(field: str) -> Case:
+def _wallet_balance(field: str | Subquery) -> Case:
     # 身份未绑定时余额未知。已绑定但尚无钱包的用户与私聊个人中心一样显示零。
     return Case(When(wallet_bot_id__gt=0, then=Coalesce(field, 0, output_field=BigIntegerField())))
 
@@ -406,6 +407,8 @@ class TelegramUserViewSet(viewsets.ReadOnlyModelViewSet):
         ).annotate(
             trx_balance_sun=_wallet_balance("wallet__trx_balance_sun"),
             usdt_balance_sun=_wallet_balance("wallet__usdt_balance_sun"),
+            trx_frozen_sun=_wallet_balance(frozen_balance_query("wallet__pk", ShopCurrency.TRX)),
+            usdt_frozen_sun=_wallet_balance(frozen_balance_query("wallet__pk", ShopCurrency.USDT)),
             telegram_bot_id=F("wallet_bot_id"),
             private_identity=F("bots__private_telegram_bot_id"),
             latest_entry=Subquery(

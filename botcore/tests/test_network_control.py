@@ -217,7 +217,7 @@ class NetworkControlTests(TestCase):
     def test_polling_alone_does_not_wait_for_closed_queues_or_reuse_old_beats(self):
         self.assertEqual(self.write("telegram", True, confirm_pending=0).status_code, 200)
         name = "process_private_messages"
-        for key in ("tron", "price_888", "broadcasts"):
+        for key in ("tron", "price_888", "broadcasts", "subscriptions"):
             self.assertTrue(set_module(key, enabled=False, version=0))
         pulse("run_bot")
         pulse(name)

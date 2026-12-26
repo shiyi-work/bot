@@ -6,7 +6,7 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.utils import timezone
 
-from botcore.bot.private_lanes import active_lanes
+from botcore.bot.private_lanes import SUBSCRIPTION_LANES, active_lanes
 from botcore.commerce.recharges import ShopRechargeRequest
 from botcore.models import (
     BroadcastDelivery, LightsailAccount, ModuleSwitch, NetworkHeartbeat, NetworkSwitch, TelegramLoginAccount,
@@ -32,7 +32,7 @@ PRIMARY = {
     "private_notice": ("deliver_private_notices",),
 }
 RELATED = {
-    "telegram": ("deliver_tron_notifications",),
+    "telegram": ("deliver_tron_notifications", *SUBSCRIPTION_LANES),
     "telegram_account": ("bark_listener", "freeze_sentinel"),
     "tron": ("recharge", "monitor_tron", "monitor_freeze_sources", "freeze_pending"),
     "bark": ("bark_monitor", "bark_listener"),

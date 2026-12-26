@@ -90,6 +90,23 @@ class RollbackMigrationTests(TestCase):
 
 @skipUnless(connection.vendor == "sqlite", "托管版本切换仅支持 SQLite。")
 class MaintenanceMigrationTests(TransactionTestCase):
+    def test_subscription_platform_requires_maintenance_and_prevents_online_rollback(self):
+        self.enterContext(patch.dict(os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"])))
+        migrate_bot_schema(self, "0063_alter_operationlog_resource")
+        with bot_graph_before("0065"):
+            before = connection.connection.total_changes
+            self.assertEqual(migration_check("plan"), 3)
+            self.assertEqual(migration_check("online"), 3)
+            self.assertEqual(connection.connection.total_changes, before)
+            MigrationExecutor(connection).migrate([("botcore", "0064_subscription_platform")])
+            self.assertEqual(migration_check("plan"), 0)
+        # 即使尚未开售，旧托管程序也不得绕过迁移图和人工回退保护。
+        with bot_graph_before("0064"):
+            before = connection.connection.total_changes
+            self.assertEqual(migration_check("rollback-plan"), 2)
+            self.assertEqual(migration_check("rollback"), 2)
+            self.assertEqual(connection.connection.total_changes, before)
+
     def test_each_maintenance_migration_prevents_legacy_rollback(self):
         self.enterContext(patch.dict(os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"])))
         migrate_bot_schema(self, "0057_single_recipient")
@@ -124,12 +141,12 @@ class SmokeScenarioTests(SimpleTestCase):
                 "a" * 40, '[project]\nversion = "1.3.0"',
             ]),
             patch.object(docker_smoke, "candidate_release") as synthetic,
-            self.assertRaisesMessage(RuntimeError, "与冒烟候选 2.5.0 不一致"),
+            self.assertRaisesMessage(RuntimeError, "与冒烟候选 2.7.8 不一致"),
         ):
             docker_smoke.smoke_candidate(Path("tmp"), Path("fixture"), Path("dist"), {})
         synthetic.assert_not_called()
 
-    def test_browser_round_trip_stays_on_the_new_schema(self):
+    def browser_round_trip(self, matrix=docker_smoke.CURRENT, *, image=""):
         versions = []
 
         def release(temporary, fixture, dist, version, **options):
@@ -137,9 +154,21 @@ class SmokeScenarioTests(SimpleTestCase):
             return {"version": version, "revision": "a" * 40}
 
         def run(command, **options):
+            self.assertNotIn("PRIVATE_NOTICE_SMTP_PASSWORD", options["env"])
+            self.assertNotIn("TRON_PENDING_API_KEY", options["env"])
             self.assertEqual(options["env"]["ENABLE_PRIVATE_NOTICE_NETWORK"], "0")
             self.assertEqual(options["env"]["ENABLE_PRICE_888_NETWORK"], "0")
             self.assertEqual(options["env"]["ENABLE_AWS_LIGHTSAIL_NETWORK"], "0")
+            if "up" in command:
+                self.assertEqual("--build" in command, not bool(image))
+                if image:
+                    self.assertIn("--no-build", command)
+                    self.assertEqual(command[command.index("--pull") + 1], "never")
+                    override = json.loads(Path(command[command.index("up") - 1]).read_text())
+                    self.assertEqual(override["services"]["bot"]["image"], image)
+            if "down" in command:
+                self.assertEqual("--rmi" in command, not bool(image))
+                self.assertIn("--volumes", command)
             if "shell" in command and command[-2] == "-c":
                 compile(command[-1], "<smoke-shell>", "exec")
             if command[0] == "node":
@@ -155,14 +184,19 @@ class SmokeScenarioTests(SimpleTestCase):
                     self.assertEqual(available[0], target)
             return CompletedProcess(command, 0, stdout="7 42\n")
 
-        def candidate(temporary, fixture, dist, env):
+        def candidate(temporary, fixture, dist, env, expected):
             nonlocal fixture_root
             fixture_root = fixture
-            return release(temporary, fixture, dist, docker_smoke.CANDIDATE)
+            self.assertEqual(expected, matrix.candidate)
+            return release(temporary, fixture, dist, expected)
 
         fixture_root = None
         with (
-            patch.dict(os.environ, ENABLE_PRIVATE_NOTICE_NETWORK="1", ENABLE_PRICE_888_NETWORK="1", ENABLE_AWS_LIGHTSAIL_NETWORK="1"),
+            patch.dict(
+                os.environ, ENABLE_PRIVATE_NOTICE_NETWORK="1", ENABLE_PRICE_888_NETWORK="1",
+                ENABLE_AWS_LIGHTSAIL_NETWORK="1", PRIVATE_NOTICE_SMTP_PASSWORD="fixture",
+                TRON_PENDING_API_KEY="fixture",
+            ),
             patch.object(docker_smoke, "tagged_release", release),
             patch.object(docker_smoke, "candidate_release", release),
             patch.object(docker_smoke, "smoke_candidate", candidate),
@@ -170,8 +204,33 @@ class SmokeScenarioTests(SimpleTestCase):
             patch.object(docker_smoke.subprocess, "run", run),
             redirect_stdout(StringIO()),
         ):
-            docker_smoke.smoke(2002, Path("dist"), "")
+            docker_smoke.smoke(2002, Path("dist"), "", matrix=matrix, image=image)
+        return versions
 
+    def test_candidate_browser_round_trip_stays_on_the_new_schema(self):
+        self.assertEqual(self.browser_round_trip(image="smoke:local"), [
+            ("2.7.7", "2.7.8", "upgrade"),
+            ("2.7.8", "2.7.9", "switch"),
+            ("2.7.8", "2.7.7", "incompatible"),
+            ("2.7.8", "2.8.0", "corrupt"),
+            ("2.7.8", "2.8.1", "migration"),
+        ])
+
+    def test_historical_upgrade_and_rollback_matrices(self):
+        original = self.browser_round_trip(docker_smoke.HISTORY_23)
+        self.assertEqual(original[:2], [
+            ("1.3.0", "2.3.0", "upgrade"),
+            ("2.3.0", "2.3.1", "switch"),
+        ])
+        self.assertEqual(original[-2:], [
+            ("2.3.0", "2.3.2", "corrupt"),
+            ("2.3.0", "2.3.3", "migration"),
+        ])
+        versions = self.browser_round_trip(docker_smoke.HISTORY_25)
+        self.assertEqual(original[2:-2], [
+            ("2.3.0", target, "incompatible")
+            for _, target, scenario in versions if scenario == "incompatible" and target < "2.3.0"
+        ])
         self.assertEqual(versions, [
             ("1.3.0", "2.5.0", "upgrade"),
             ("2.5.0", "2.5.1", "switch"),

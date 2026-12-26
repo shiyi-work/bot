@@ -132,14 +132,16 @@ class TelegramDeliveryModuleTests(TestCase):
         self.assertEqual(active.lease_id, lease)
 
     def test_queues_observe_own_and_parent_modules(self):
+        subscriptions = ["reminder", "subscription_external", "subscription_group"]
         for key, expected in (
             ("telegram", []),
-            ("support", ["lookup", "recharge", "price_888", "broadcast"]),
-            ("tron", ["relay", "price_888", "broadcast"]),
-            ("price_888", ["relay", "lookup", "recharge", "broadcast"]),
+            ("support", ["lookup", "recharge", "price_888", "broadcast", *subscriptions]),
+            ("tron", ["relay", "price_888", "broadcast", *subscriptions]),
+            ("price_888", ["relay", "lookup", "recharge", "broadcast", *subscriptions]),
             ("commerce", ["relay", "lookup", "price_888", "broadcast"]),
-            ("recharge", ["relay", "lookup", "price_888", "broadcast"]),
-            ("broadcasts", ["relay", "lookup", "recharge", "price_888"]),
+            ("subscriptions", ["relay", "lookup", "recharge", "price_888", "broadcast"]),
+            ("recharge", ["relay", "lookup", "price_888", "broadcast", *subscriptions]),
+            ("broadcasts", ["relay", "lookup", "recharge", "price_888", *subscriptions]),
         ):
             with self.subTest(key=key):
                 switch = ModuleSwitch.objects.create(key=key, enabled=False)

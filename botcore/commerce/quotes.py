@@ -13,6 +13,10 @@ class ShopQuote(models.Model):
     telegram_bot_id = models.PositiveBigIntegerField()
     user = models.ForeignKey("botcore.TelegramUser", on_delete=models.CASCADE)
     product = models.ForeignKey("botcore.ShopProduct", on_delete=models.CASCADE)
+    service = models.ForeignKey(
+        "botcore.SubscriptionService", null=True, blank=True, on_delete=models.PROTECT, related_name="quotes",
+    )
+    reminder_limit = models.PositiveSmallIntegerField(default=0, db_default=0)
     product_name = models.CharField(max_length=128)
     quantity = models.PositiveSmallIntegerField()
     subscription_days = models.PositiveSmallIntegerField(default=0, db_default=0)

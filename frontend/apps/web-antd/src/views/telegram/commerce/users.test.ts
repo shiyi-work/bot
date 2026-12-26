@@ -124,6 +124,70 @@ it('停用用户、Bot 和缺少余额版本的旧数据不能调账', async () 
   ]);
 });
 
+it('分币种显示账面、冻结和可用余额，目标余额不能低于冻结金额，允许精确调整到冻结额', async () => {
+  const wallet = {
+    ...user,
+    trx_frozen: '0.500001',
+    trx_available: '0.5',
+    usdt_frozen: '9007199254.740992',
+    usdt_available: '0.000001',
+  };
+  await mount([wallet]);
+  const rows = document.querySelector('tbody')?.textContent;
+  expect(rows).toContain('账面 1.000001');
+  expect(rows).toContain('冻结 0.500001');
+  expect(rows).toContain('可用 0.5');
+  expect(rows).toContain('冻结 9007199254.740992');
+  expect(rows).toContain('可用 0.000001');
+  await click('编辑余额');
+  await input('调整原因', entry.reason);
+  await input('目标余额', '0.5');
+  expect(button('核对调整')?.disabled).toBe(true);
+  expect(document.body.textContent).toContain('目标账面余额不能低于冻结金额');
+  const usdt = document.querySelector<HTMLInputElement>(
+    'input[type="radio"][value="USDT"]',
+  );
+  assert(usdt);
+  usdt.click();
+  await nextTick();
+  await input('目标余额', '9007199254.740991');
+  expect(button('核对调整')?.disabled).toBe(true);
+  await input('目标余额', wallet.usdt_frozen);
+  await click('核对调整');
+  const dialog = document.querySelector('[role="dialog"]')?.textContent;
+  expect(dialog).toContain('调整后可用0 USDT');
+  expect(dialog).toContain('-0.000001 USDT');
+  expect(writes()).toHaveLength(0);
+  request.mockResolvedValueOnce({
+    data: {
+      ...entry,
+      amount: '-0.000001',
+      currency: 'USDT',
+      balance_before: wallet.usdt_balance,
+      balance_after: wallet.usdt_frozen,
+    },
+  });
+  await click('确认调账');
+  expect(writes()[0]?.[0].data).toMatchObject({
+    currency: 'USDT',
+    expected_balance: wallet.usdt_balance,
+    target_balance: wallet.usdt_frozen,
+  });
+  await vi.waitFor(() =>
+    expect(request.mock.lastCall?.[0].url).toBe('/users/'),
+  );
+});
+
+it('冻结金额与可用余额不匹配时拒绝核对，避免展示错误的调整结果', async () => {
+  await mount([{ ...user, trx_frozen: '0.5', trx_available: '0.5' }]);
+  await click('编辑余额');
+  await input('调整原因', entry.reason);
+  await input('目标余额', '1');
+  expect(button('核对调整')?.disabled).toBe(true);
+  expect(document.body.textContent).toContain('余额信息不完整或不一致');
+  expect(writes()).toHaveLength(0);
+});
+
 it('切换币种后精确保留六位小数，核对后双击只提交一次并刷新列表', async () => {
   await mount();
   await click('编辑余额');

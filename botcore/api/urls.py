@@ -20,6 +20,9 @@ from botcore.api.modules import ModuleDetail, ModuleList
 from botcore.api.network_controls import BarkRuntimeStatus, NetworkControlDetail, NetworkControls
 from botcore.api.network_options import NetworkOptionsView
 from botcore.api.order_center import OrderCenterView
+from botcore.api.subscription_cases import SubscriptionCaseViewSet
+from botcore.api.subscription_services import SubscriptionServiceViewSet
+from botcore.api.subscription_group import SubscriptionGroupView, SubscriptionGroupTestView
 from botcore.api.private_notices import PrivateNoticeOverview
 from botcore.api.private_support import support_session, support_settings
 from botcore.api.products import ProductViewSet, SubscriptionList
@@ -55,6 +58,8 @@ router.register("members", TelegramGroupMemberViewSet, basename="telegram-group-
 router.register("telegram-accounts", TelegramLoginAccountViewSet, basename="telegram-login-account")
 router.register("commerce/recharges", RechargeViewSet, basename="shop-recharge")
 router.register("commerce/cdks", ShopCdkViewSet, basename="shop-cdk")
+router.register("commerce/services", SubscriptionServiceViewSet, basename="subscription-service")
+router.register("commerce/subscription-cases", SubscriptionCaseViewSet, basename="subscription-case")
 router.register("commerce/orders", ShopOrderViewSet, basename="shop-order")
 router.register("commerce/products", ProductViewSet, basename="shop-product")
 router.register("tron/addresses", TronAddressViewSet, basename="tron-address")
@@ -79,6 +84,8 @@ urlpatterns = [
     path("commerce/order-center/", OrderCenterView.as_view(), name="order-center"),
     path("commerce/balance-adjustments/", BalanceAdjustmentList.as_view(), name="shop-balance-adjustment-list"),
     path("commerce/cdk-bots/<int:bot_id>/settings/", CdkSettingsView.as_view(), name="shop-cdk-settings"),
+    path("commerce/subscription-group/", SubscriptionGroupView.as_view(), name="subscription-group"),
+    path("commerce/subscription-group/test/", SubscriptionGroupTestView.as_view(), name="subscription-group-test"),
     path("commerce/subscriptions/", SubscriptionList.as_view(), name="shop-subscription-list"),
     re_path(
         r"^commerce/recharges/(?P<order_number>[A-Z0-9]{1,32})/review/$",

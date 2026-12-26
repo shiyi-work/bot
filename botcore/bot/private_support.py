@@ -18,12 +18,14 @@ from botcore.bot.cdk_input import contains_cdk
 from botcore.bot.id_query import SELECTION_FIELDS, is_id_share, shared_id_reply
 from botcore.bot.recharge_drafts import recharge_drafts
 from botcore.bot.recharge_input import recharge_input_reply
+from botcore.bot.reminder_keys import PREFIX as REMINDER_PREFIX
 from botcore.bot.support_config import support_admin_ids
 from botcore.bot.transport import is_valid_update_id
 from botcore.bot.tron_subscription_menu import subscription_message_replies
 from botcore.models import (
     BarkSetupDraft,
     PrivateSupportTask,
+    ReminderDraft,
     SupportReplyDraft,
     SupportReplyLink,
     TelegramBot,
@@ -276,7 +278,7 @@ def private_message_replies(
     chat_id = message.private_user_id
     if chat_id is None:
         return None
-    if message.command in {"/notify", "/notifications", "/cdk"}:
+    if message.command in {"/notify", "/notifications", "/cdk", "/reminders"}:
         return None
     if contains_cdk(message.message):
         return _reply(chat_id, "请在私聊中直接发送 /cdk 和完整兑换码，请勿转发或附在图片说明中。")
@@ -311,6 +313,9 @@ def private_message_replies(
         bark_cancelled = 0
         if message.command in {"/start", "/cancel"}:
             recharge_cancelled, _ = drafts.delete()
+            reminder_cancelled, _ = ReminderDraft.objects.filter(
+                account__bot=bot, account__telegram_bot_id=telegram_bot_id, account__user=user,
+            ).delete()
             bark_cancelled, _ = BarkSetupDraft.objects.filter(
                 bot=bot, telegram_bot_id=telegram_bot_id, user__telegram_id=chat_id,
             ).delete()
@@ -320,6 +325,8 @@ def private_message_replies(
         replies = subscription_message_replies(message, bot, telegram_bot_id, user)
         if message.command == "/cancel":
             notices: list[str] = []
+            if reminder_cancelled:
+                notices.append(f"{REMINDER_PREFIX} 已取消提醒输入。")
             if recharge_cancelled:
                 notices.append("已取消金额输入。已创建的充值订单不受影响。")
             if replies:

@@ -47,7 +47,7 @@ def order_sources(capabilities, filters, disabled):
     if "commerce.orders.read" in capabilities and "orders" not in disabled:
         orders = shop_order_queryset(filters)
         if filters.get("pending"):
-            orders = orders.filter(status=ShopOrder.Status.PAID)
+            orders = orders.filter(status__in=(ShopOrder.Status.PAID, ShopOrder.Status.PENDING))
         sources["shop"] = orders
     if "commerce.recharges" in capabilities and "recharge" not in disabled:
         recharges = recharge_queryset(filters)

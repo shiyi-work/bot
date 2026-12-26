@@ -1,4 +1,4 @@
-"""用隔离 SQLite、合成用户和假 Telegram 传输验收 CDK 生成与兑换。"""
+"""用隔离测试库、合成用户和假 Telegram 传输验收 CDK 生成与兑换。"""
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -702,13 +702,51 @@ class CdkConcurrencyTests(TransactionTestCase):
         issued = issue_recharge_codes(**access, count=1, request_id=uuid4(), amount_sun=10, currency="TRX")
         return bot, issued.codes[0]
 
-    def _send_code(self, bot, code):
+    def _send_code(self, bot, code, user_id=FIRST_USER_ID, update_id=100):
         transport = Mock(spec=TelegramTransport, telegram_bot_id=TELEGRAM_BOT_ID)
-        handle_update({"update_id": 100, "message": {
-            "from": {"id": FIRST_USER_ID}, "chat": {"type": "private", "id": FIRST_USER_ID},
+        handle_update({"update_id": update_id, "message": {
+            "from": {"id": user_id}, "chat": {"type": "private", "id": user_id},
             "text": f"/cdk {code}",
         }}, transport, bot)
         return transport.send_message.call_args.kwargs["text"]
+
+    def test_two_buyers_redeeming_one_recharge_code_credit_only_the_winner_once(self):
+        bot, code = self._recharge()
+        TelegramUser.objects.create(telegram_id=SECOND_USER_ID)
+        buyers = [ShopOwner(bot.pk, bot.telegram_id, uid) for uid in (FIRST_USER_ID, SECOND_USER_ID)]
+        gate = Barrier(2)
+
+        def redeem(owner):
+            try:
+                gate.wait(timeout=10)
+                return redeem_code(owner, code, return_created=True)
+            except CdkError as error:
+                return error.code
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(redeem, buyers))
+        self.assertEqual(results.count("redeemed"), 1)
+        loser = results.index("redeemed")
+        winner = buyers[1 - loser]
+        redemption, created = results[1 - loser]
+        self.assertTrue(created)
+        self.assertEqual(redeem_code(winner, code, return_created=True), (redemption, False))
+        self.assertIn("未重复入账", self._send_code(bot, code, winner.telegram_user_id))
+        self.assertIn("其他用户", self._send_code(bot, code, buyers[loser].telegram_user_id, 101))
+
+        self.assertEqual(ShopCdkRedemption.objects.get(), redemption)
+        self.assertEqual(redemption.code_id, ShopCdkCode.objects.get().pk)
+        entry = ShopLedgerEntry.objects.get()
+        self.assertEqual(entry.pk, redemption.credit_entry_id)
+        self.assertEqual(entry.account_id, redemption.account_id)
+        self.assertEqual(entry.account.user.telegram_id, winner.telegram_user_id)
+        self.assertEqual(entry.reference, f"cdk:{redemption.code_id}")
+        self.assertEqual((entry.kind, entry.currency, entry.amount_sun), ("recharge", "TRX", 10))
+        self.assertEqual(shop_summary(winner).trx_balance_sun, 10)
+        self.assertEqual(shop_summary(buyers[loser]).trx_balance_sun, 0)
+        self.assertFalse(ShopOrder.objects.exists())
 
     def test_rebind_committed_before_stale_private_update_prevents_credit(self):
         bot, code = self._recharge()

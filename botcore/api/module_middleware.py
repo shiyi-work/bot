@@ -16,6 +16,8 @@ _RESOURCES = {
     "shop-recharge": "recharge",
     "shop-order": "orders",
     "shop-product": "products",
+    "subscription-service": "subscriptions",
+    "subscription-case": "subscriptions",
     "shop-cdk": "commerce",
     "tron-address": "tron",
     "tron-transfer-event": "tron",
@@ -31,6 +33,8 @@ _VIEWS = {
     "order-center": "order_center",
     "shop-balance-adjustment-list": "commerce",
     "shop-subscription-list": "subscriptions",
+    "subscription-group": "subscriptions",
+    "subscription-group-test": "subscriptions",
     "shop-recharge-review": "recharge",
     # 机器人简表也用于筛选商品、订阅和订单。
     "shop-recharge-bots": "commerce",

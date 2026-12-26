@@ -37,6 +37,14 @@ onBeforeUnmount(() => {
 const current = computed(() =>
   currency.value === 'TRX' ? props.user.trx_balance : props.user.usdt_balance,
 );
+const frozen = computed(() =>
+  currency.value === 'TRX' ? props.user.trx_frozen : props.user.usdt_frozen,
+);
+const available = computed(() =>
+  currency.value === 'TRX'
+    ? props.user.trx_available
+    : props.user.usdt_available,
+);
 
 // 全程按最小单位计算差额，避免大额余额在二次确认时丢失末位。
 function units(amount: string) {
@@ -44,22 +52,41 @@ function units(amount: string) {
   return BigInt(whole + fraction.padEnd(6, '0'));
 }
 
+function formatUnits(amount: bigint) {
+  const digits = amount.toString().padStart(7, '0');
+  const fraction = digits.slice(-6).replace(/0+$/, '');
+  return digits.slice(0, -6) + (fraction ? '.' + fraction : '');
+}
+
 const difference = computed(() => {
   if (!current.value || !isCommerceAmount(target.value.trim(), true)) return '';
   const delta = units(target.value.trim()) - units(current.value);
   if (!delta) return '0';
-  const digits = delta.toString().replace('-', '').padStart(7, '0');
-  const fraction = digits.slice(-6).replace(/0+$/, '');
-  return (
-    (delta < 0 ? '-' : '+') +
-    digits.slice(0, -6) +
-    (fraction ? '.' + fraction : '')
-  );
+  return delta < 0 ? `-${formatUnits(-delta)}` : `+${formatUnits(delta)}`;
 });
 
+const targetAvailable = computed(() =>
+  change.value && frozen.value
+    ? formatUnits(units(change.value.target_balance) - units(frozen.value))
+    : undefined,
+);
+
 const validation = computed(() => {
-  if (!difference.value)
+  if (!difference.value || !current.value)
     return '请输入非负金额，最多六位小数，最高为 9223372036854.775807。';
+  // 旧版服务同时省略两个字段；新版数据不完整或不一致时不能确认调账。
+  if (frozen.value !== undefined || available.value !== undefined) {
+    if (
+      !frozen.value ||
+      !available.value ||
+      !isCommerceAmount(frozen.value, true) ||
+      !isCommerceAmount(available.value, true) ||
+      units(current.value) !== units(frozen.value) + units(available.value)
+    )
+      return '余额信息不完整或不一致，请刷新列表后重新核对。';
+    if (units(target.value.trim()) < units(frozen.value))
+      return '目标账面余额不能低于冻结金额。';
+  }
   if (difference.value === '0') return '目标余额与当前余额相同。';
   const text = reason.value.trim();
   if (!text || text.length > 200 || /[\r\n]/.test(text))
@@ -164,14 +191,22 @@ async function save() {
         message="确认后立即调整商城余额，并生成调账单和流水。"
       />
       <dl class="my-4 grid grid-cols-[auto_1fr] gap-3 tabular-nums">
-        <dt>当前余额</dt>
+        <dt>当前账面余额</dt>
         <dd class="text-right">
           {{ change.expected_balance }} {{ change.currency }}
         </dd>
-        <dt>目标余额</dt>
+        <dt>目标账面余额</dt>
         <dd class="text-right">
           {{ change.target_balance }} {{ change.currency }}
         </dd>
+        <template v-if="frozen">
+          <dt>冻结金额</dt>
+          <dd class="text-right">{{ frozen }} {{ change.currency }}</dd>
+          <dt>调整后可用</dt>
+          <dd class="text-right">
+            {{ targetAvailable }} {{ change.currency }}
+          </dd>
+        </template>
         <dt>调整金额</dt>
         <dd class="text-right font-semibold">
           {{ difference }} {{ change.currency }}
@@ -188,9 +223,12 @@ async function save() {
         @change="target = ''"
       />
       <p class="text-muted-foreground tabular-nums">
-        当前余额 {{ current }} {{ currency }}
+        当前账面余额 {{ current }} {{ currency }}
+        <br />
+        冻结 {{ frozen ?? '—' }} {{ currency }} · 可用 {{ available ?? '—' }}
+        {{ currency }}
       </p>
-      <label for="target-balance">目标余额</label>
+      <label for="target-balance">目标账面余额</label>
       <Input
         id="target-balance"
         v-model:value="target"

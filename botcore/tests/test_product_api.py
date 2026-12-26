@@ -16,6 +16,7 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 
 from botcore.api.operator_access import COMMERCE_REVIEWER_GROUP, OPERATOR_GROUP, READ_ONLY_GROUP
+from botcore.api.products import ProductSerializer
 from botcore.commerce.models import ShopProduct, ShopSubscription
 from botcore.commerce.services import ShopOwner, credit_balance, place_order
 from botcore.models import ModuleSwitch, OperationLog, TelegramBot, TelegramUser
@@ -60,6 +61,8 @@ class ProductAPITests(TestCase):
         self.assertEqual(product, {
             **expected, "cdk_enabled": False, "id": saved.pk, "bot_name": self.bot.name,
             "telegram_bot_id": str(self.bot.telegram_id), "version": product["version"],
+            "service": None, "service_name": None, "service_kind": None, "service_enabled": None,
+            "service_telegram_bot_id": None, "reminder_limit": 0, "reserved_stock": 0,
         })
         detail = reverse("shop-product-detail", args=[saved.pk])
         self.assertEqual(detail, f"{self.products}{saved.pk}/")
@@ -84,6 +87,10 @@ class ProductAPITests(TestCase):
         self.assertEqual(list(OperationLog.objects.filter(resource="shop-products").values_list("action", "status_code")), [
             ("update", 409), ("create", 409), ("create", 409), ("create", 200), ("update", 200), ("create", 201),
         ])
+
+    def test_product_version_is_declared_as_read_only_serializer_field(self):
+        self.assertIn("version", ProductSerializer.Meta.fields)
+        self.assertTrue(ProductSerializer().fields["version"].read_only)
 
     def test_pre_cdk_creation_replays_with_default_switch_and_preserves_later_edits(self):
         # 0058 之前的摘要没有商品码开关。后续编辑不改变最初请求的内容。

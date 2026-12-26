@@ -16,6 +16,8 @@ Telegram IDs in bot, account, user, group, and member responses use JSON integer
 
 Operators can patch the documented bot display and lifecycle fields, but edits containing credential or identity fields are rejected as a whole. Operator bot responses and search omit the credential environment variable name. Operators can create TRON monitor addresses, update their label or enabled state, and run a manual read-only check. Settings, credentials, account login, runtime connections and version switching remain superuser operations. Staff commerce reviewers can inspect recharge orders and mark their handling progress. Only historical claims allow manual review, directly on the Vben recharges page. Django Admin no longer registers receiving addresses or recharge requests.
 
+具名员工超级管理员可管理订阅服务、上架套餐和配置管理群。[订阅资金处理权限](#员工与权限管理)允许获授权员工跨机器人查看和处理[转人工的外部订阅订单](#订阅资金待办)，不附带钱包、商品或普通商城订单权限。客户端以会话的 `capabilities` 和 `disabled_modules` 判断可用操作，服务端在写入时重新检查授权。
+
 ## Module switches
 
 Both `PATCH /api/modules/{key}/` and `PATCH /api/network-controls/{key}/` accept JSON bodies of at most 16,384 bytes. Oversized bodies and duplicate JSON fields (including the switch value, version or pending counts) return 400 without changing settings or creating a Django admin change entry. The control audit still records the rejection.
@@ -167,9 +169,10 @@ Explicit process environment overrides take precedence over saved settings, whic
 | `bot-buttons` | `create` (including saved presets), `update`, `delete` |
 | `telegram-accounts` | `login_start`, `login_code`, `login_password`, `check`, `delete` |
 | `tron-addresses` | `create`, `update`, `delete`, `check` |
-| `shop-balances` | `create` (one attempt per HTTP request) |
-| `shop-products` | `create`, `update` (including listing and delisting) |
-| `settings` | `update_settings` (including user notification settings, freeze sources and freeze group bindings) |
+| `staff` | `create`, `update`, `delete`（含订阅资金授权变更和停用） |
+| `shop-balances` | `create`（余额调整），`update`（订阅资金处理） |
+| `shop-products` | `create`, `update`（含服务维护、商品上下架和批量上架） |
+| `settings` | `update_settings`（含用户通知、冻结线索来源、冻结群和订阅管理群绑定），`check`（订阅管理群试发） |
 | `modules` | `update` |
 | `aws-accounts` | `create`, `update`, `delete` |
 | `lightsail` | `create`, `instance_action` |
@@ -193,6 +196,7 @@ Reading network controls requires the `settings.manage` capability. Changing per
 - The nine displayed permissions are `telegram`, `telegram_account`, `tron`, `bark`, `private_notice`, `aws_lightsail`, `usdt_price`, `price_888` and `telegram_account_network`. The last uses the same module row and version as manual login and session checks in the account and module pages. It requires the accounts module and configured API credentials. Only `telegram_account` authorizes background account listeners.
 - Each worker exposes `{key, label, state, detail, heartbeat_at, required?}`. When a business dependency is disabled or all private queues are disabled, the affected task returns `required=false`, `state=stopped`, `heartbeat_at=null` and a recovery hint. It contributes neither failures nor result times to the aggregate. This means the task is no longer required. Check for process exit and outstanding work separately. Missing `required` does not exempt a worker. A closed network alone can also stop work.
 - Telegram polling can run alone when every private queue is explicitly disabled. Customer support, TRON lookup, recharge notices, price alerts and broadcasts share a process. When broadcasts are enabled, only the broadcast loop may signal readiness for new broadcasts. Single sends also require their own switch and private notices. A missing, duplicate or malformed worker or a contradictory positive readiness flag must not enable submission in the UI. Reopening requires progress under the current revision.
+- `process_private_messages` 独立跟踪 `reminder`、`subscription_external` 和 `subscription_group` 三项订阅任务。联网执行需要 Telegram 网络许可和生效的 `telegram`、`subscriptions`、`commerce` 模块。订阅任务心跳不能开启群发。监督进程在离线时仍可清除过期提醒草稿正文、将超时冻结转人工。订阅状态、冻结、库存预留和投递记录保存在 SQL 数据库，不新增 Redis 键。
 - Freeze collection requires the TRON module and at least one eligible source. The account source requires the accounts module and background account permission. The pending pool requires TRON permission and a configured endpoint. Without either source the collector waits. Bark chain alerts require the Bark and TRON modules and Bark permission. The scanner and resource sampler can run with commerce or recharge disabled. When TRON, commerce or recharge is disabled the recharge readiness check exits before accessing Redis. Other features may still use Redis.
 - Worker states are `unknown`, `stale`, `stopped`, `waiting`, `running`, and `error`. Before launch the supervisor invalidates the previous worker and its subtask statuses together. While waiting for the first work-loop heartbeat, the worker reports `waiting` with `heartbeat_at=null` and cannot authorize new work. A status is stale after 60 seconds or when its network, module, or relevant connection configuration has changed. The report describes observed process work and does not issue a network probe. `broadcast_ready` is true only when Telegram is allowed, the broadcasts module is effective, and the private-message worker has a current running heartbeat. `recharge_ready` requires TRON permission, the TRON, commerce, and recharge modules, configured TRON credentials and persistent Redis, plus current running scanner and recharge-verification heartbeats. A failed receipt lookup or solidified sweep immediately revokes readiness. Normal receipt lookups do not block while in flight. Each lookup owns a unique claim token, an active claim cannot be duplicated, and a new consumer may take over only after 30 seconds. The previous consumer cannot clear, retry, complete or release a newer claim. A lookup that remains in flight for more than 30 seconds blocks readiness. Receipt failures remain blocking through retry backoff. An active consumer clears the failure atomically with task completion or with scheduling a normal unconfirmed receipt retry. Stopping the worker or losing the Redis completion write releases only the current claim and preserves an existing failure marker for the next consumer. Corrupt or legacy failure state remains fail-closed. A normal `pending_attempts` task whose provider lookup returned successfully does not make readiness false.
 - The private-message worker serializes heartbeat writes with its stop transition. After the supervisor records `stopped`, late `running` or progress heartbeats are rejected. A broadcast pass that has not entered delivery because of a temporary network read reports `waiting` with reason `starting`; it becomes `running` only after delivery work has actually started. A malformed TRONSentinel retry record is treated as Redis unavailable and follows the existing retry path instead of terminating the monitor thread.
@@ -449,7 +453,9 @@ A conditional SQL update claims a 90-second send lease. Before sending, the work
 
 ## Commerce users and balance adjustments
 
-订单系统 → 用户列表 (`/admin/commerce/users`) reuses the [bot-scoped user directory](#telegram-users-and-groups). For callers with `commerce.orders` and `directory.read`, each row for a selected bot includes `telegram_bot_id` (decimal string or null), `trx_balance`, `usdt_balance` and an opaque `balance_version` (string or null). An unbound bot, inactive user, bot user, invalid identity or private chat belonging to a different Telegram bot identity has no editable version. An empty wallet reads as zero without creating an account. The original directory page no longer displays the balance columns. Its API stays compatible.
+订单系统 → 订单用户 (`/admin/commerce/users`) reuses the [bot-scoped user directory](#telegram-users-and-groups). For callers with `commerce.orders` and `directory.read`, each row for a selected bot includes `telegram_bot_id` (decimal string or null), `trx_balance`, `usdt_balance` and an opaque `balance_version` (string or null). An unbound bot, inactive user, bot user, invalid identity or private chat belonging to a different Telegram bot identity has no editable version. An empty wallet reads as zero without creating an account. The original directory page no longer displays the balance columns. Its API stays compatible.
+
+`trx_balance`、`usdt_balance` 表示账面余额。新增的 `trx_frozen`、`usdt_frozen` 汇总各币种处于 `pending` 和 `manual` 的冻结金额。`trx_available`、`usdt_available` 是对应账面余额减去冻结金额，购买时按可用余额校验。六项金额均为十进制字符串，未建钱包返回 `"0"`，机器人未绑定身份时返回 `null`。调整余额的 `expected_balance` 和 `target_balance` 均按账面余额提交。`balance_version` 也覆盖冻结金额，目标低于该币种冻结金额或版本已变化时返回 `409`。
 
 Both operations below require a signed-in active staff superuser with both `commerce.orders` and `directory.read`, and the `commerce` module enabled. CSRF protection applies to writes. Responses are never cached. Neither an anonymous local development session nor a commerce reviewer can adjust or inspect balances.
 
@@ -464,6 +470,23 @@ Every replay requires current authorization. If the operator is disabled or lose
 
 Migration `0059_shop_balance_adjustments` requires a maintenance window and preserves existing credit and purchase entries. Its reverse refuses to drop the new schema when any adjustment order or adjustment entry exists. Preserve the audit trail and deploy a forward fix in that case.
 
+## 订阅服务目录
+
+同一机器人可以维护多项独立服务，每项服务可绑定多个[商品套餐](#commerce-products)。服务目录、订阅查询、资金待办和管理群接口均要求 `subscriptions` 及其依赖 `commerce` 生效。模块关闭时返回 `403 module_disabled`。这些接口禁用缓存，写入使用 JSON 和会话 CSRF 令牌。
+
+在「订单系统 → 商品管理 → 订阅服务」维护服务目录。接口要求具名、已启用的员工超级管理员登录并具备 `commerce.products.manage`。本机免登录身份不能操作服务目录。
+
+| 请求 | 约定 |
+| --- | --- |
+| `GET /api/commerce/services/` | 按本地服务 ID 倒序，返回 `{count, next, previous, results}`。`page_size` 默认 50，最大 100。支持 `page`、`bot`、`kind`、`enabled` 和 `search`，搜索服务编号、名称或说明。 |
+| `GET /api/commerce/services/{id}/` | 返回单个服务，沿用列表筛选。 |
+| `POST /api/commerce/services/` | 提交本地正整数 `bot`、当前 Telegram 身份的正十进制字符串 `telegram_bot_id`、服务编号 `key`（1 至 64 个英文字母、数字、下划线或连字符）、`kind`、`name`（1 至 128 字符）、布尔值 `enabled`。可选 `description` 最多 500 字符，默认空串。 |
+| `PATCH /api/commerce/services/{id}/` | 提交原 `bot`、当前 `revision` 及 `name`、`description`、`enabled` 中至少一项。成功返回 `200` 并更新版本。编号、类型和绑定身份不可修改。 |
+
+列表项、详情和写入结果均包含创建字段及 `id`、`bot_name`、`external_ready`、`revision`（UUID）和 `created_at`。同一机器人及 Telegram 身份下 `key` 唯一。首次创建返回 `201`，与当前内容完全相同的重试返回 `200`。同编号不同内容、身份或版本已变化、并发写入冲突返回 `409`，需刷新核对。字段错误返回 `400`，目标不存在或不属于指定机器人返回 `404`。
+
+`kind=reminder` 对应[私人定时提醒](#私人定时提醒)。`kind=external` 遵循[标准外部服务协议](subscription-provider-api.md)。首版未接入实际供应商，外部服务和套餐仅能保存为 `enabled=false` 的草稿。接口不接受接入地址、密钥或 `external_ready` 写入。停用服务或下架商品停止新购和续费，已交付的期限继续有效。
+
 ## Commerce products
 
 商品管理 (`/admin/commerce/products`) requires `commerce.products.manage` for both reads and writes. 商品订阅 (`/admin/commerce/subscriptions`) requires `commerce.subscriptions.read`. Active staff superusers and eligible direct loopback development requests have both capabilities. Commerce reviewers have neither. Existing permissions for order handling, delivery, recharge review, addresses and balances remain unchanged.
@@ -476,7 +499,7 @@ Both collections return `{count, next, previous, results}`, accept `page` and `p
 - `POST /api/commerce/products/` creates a product. Include a new client-generated UUID string in `request_id` for each intended creation.
 - `PATCH /api/commerce/products/{id}/` requires the original `bot`, the opaque `version` string from the selected product and at least one changed field. Omitted values are preserved. Set `enabled` to `false` to delist. Product replacement and deletion (`PUT`, `DELETE`) return `405`.
 
-Use JSON and the session CSRF token for writes. Only the fields below and the operation-specific `request_id` or `version` are accepted. List items, details and successful writes return all fields below plus the local integer `id`, `bot_name` and `version`. Creation request IDs and digests are private.
+Use JSON and the session CSRF token for writes. Only the fields below and the operation-specific `request_id` or `version` are accepted. List items, details and successful writes return the applicable fields below plus the local integer `id`, `bot_name` and `version`. Creation request IDs and digests are private.
 
 | Field | Type and meaning | On creation |
 | --- | --- | --- |
@@ -490,6 +513,8 @@ Use JSON and the session CSRF token for writes. Only the fields below and the op
 | `sort_order` | Deprecated 2.1.0 input, retained for replay. Do not send together with coordinates. | Defaults to `100` |
 | `stock` | JSON integer 0–2147483647 or `null`. Zero is sold out and null is unlimited. | Defaults to `null` |
 | `subscription_days` | JSON integer. Zero selects an ordinary product. Values 1–3650 set the days per subscription unit. Editing may change the term within the same type. | Defaults to `0` |
+| `service` | 本地服务 ID，正整数或 `null`。绑定服务须属于该机器人及当前 Telegram 身份，`subscription_days` 须为 1–3650。 | 默认 `null`，创建后不能绑定、换绑或解绑 |
+| `reminder_limit` | JSON 整数，私人提醒套餐为 1–10000，其他商品为 0。 | 默认 `0`，私人提醒套餐必填 |
 | `cdk_enabled` | JSON boolean allowing product-specific one-time CDK redemption. This does not enable recharge codes. | Defaults to `false` |
 | `enabled` | JSON boolean controlling availability in the shop | Defaults to `true` |
 
@@ -505,12 +530,41 @@ Creation returns `201`. After an uncertain result, repeat the original request i
 
 An edit returns `200`. The transaction rechecks staff privileges for authenticated writes, locks the bot and product, and compares the product snapshot including stock and both layout coordinates. A PATCH may change either coordinate and preserves the omitted one. A conflict with another product returns `400` on `position`, with no changes applied. A legacy non-default creation priority or changed legacy priority maps to column 1 of row `min(sort_order + 1, 2147483647)`, subject to the same occupancy check. On creation an explicit 100 and an omitted value are equivalent for replay, including requests from before migration 0047. A sale that reduces stock invalidates an open editor. A stale version or SQLite write contention returns `409`. After a conflict or uncertain edit, reload the detail before deciding whether to resubmit. A missing bot or product, or a mismatched owner, returns `404`. Invalid fields, types, ranges and attempts to switch product type return `400`.
 
+### 服务套餐和批量上架
+
+商品列表可按正整数 `service` 筛选。所有商品都返回 `service`、`service_name`、`service_kind`、`service_enabled`、`service_telegram_bot_id`（十进制字符串或 `null`）、`reminder_limit` 和 `reserved_stock`。未绑定服务的普通商品使用 `null` 和 `0` 作为这些扩展字段的默认值。管理服务套餐另需登录具名员工超级管理员且 `subscriptions` 生效，本机免登录仍可维护未绑定服务的商品。Django Admin 不提供服务套餐编辑。
+
+有限库存的可售数量为 `stock - reserved_stock`。未决外部订阅预留库存，解冻时释放，结算时才扣库存。无限库存也统计预留，改成有限库存时不能低于预留数量。版本覆盖套餐配置、机器人身份、服务版本和预留数量。冲突后先重读当前商品。外部服务禁止开启商品码。
+
+启用服务、单独上架或批量上架服务套餐时，事务内复核所属机器人的启用状态和 Telegram 身份。机器人已停用或身份变化时返回 `409`。同一身份下的机器人停用后仍可保存下架草稿或下架在售套餐。
+
+以下示例向 `POST /api/commerce/products/` 提交一张下架的提醒日卡。示例中的编号、金额和额度仅用于演示。实际创建时选取所属机器人和提醒服务，生成新的请求 UUID。
+
+```json
+{
+  "request_id": "88888888-1111-4222-8333-000000000001",
+  "bot": 1,
+  "service": 2,
+  "name": "提醒日卡示例",
+  "currency": "TRX",
+  "price": "1",
+  "stock": 50,
+  "subscription_days": 1,
+  "reminder_limit": 3,
+  "enabled": false
+}
+```
+
+`POST /api/commerce/products/batch-publish/` 由具名员工超级管理员在 `products` 和 `subscriptions` 均生效时调用。提交新 UUID `request_id` 和数组 `items`。每项仅含商品 `id`、所属 `bot` 和读取时的 `version`。可跨机器人选择 1–100 个不同的服务套餐。
+
+服务端按主键顺序锁定目标，逐项核对版本、所属机器人及身份。所有套餐都必须处于下架状态，机器人已启用，服务可售且有可售库存。任一项不符合则整批回滚。成功返回 `200`，`published` 为升序商品 ID 数组，`replayed` 为 `false`。同号、同内容（含版本，顺序可变）重放返回原 ID 列表和 `replayed=true`，不会重新上架后来下架的商品。同号不同内容或版本冲突返回 `409`。
+
 ## Commerce CDK codes
 
 All operations use the normal console session and CSRF rules. The `commerce` module controls the code directory, revocation and redemption. Listing and detail require `commerce.orders.read`. Eligible local development requests can read codes and generate product codes. Recharge issuance, channel settings and revocation require `commerce.orders` and an authenticated active staff superuser.
 
-- `POST /api/commerce/cdks/generate-product/` requires `commerce.products.manage`. Send integer `bot` and `product`, `count` and `request_id`. The selected product must belong to the bot and allow CDK redemption. Issuance and redemption require `products` and, for a subscription, `subscriptions`.
-- `POST /api/commerce/cdks/generate-recharge/` accepts `bot`, `currency`, `amount`, `count` and `request_id`. Use TRX or USDT and a positive decimal string with up to six fractional digits. Issuance and redemption require the effective `recharge` module (including its `tron` dependency) and the bot's recharge-code channel. Neither code type triggers a blockchain operation.
+- `POST /api/commerce/cdks/generate-product/` requires `commerce.products.manage`. Send integer `bot` and `product`, `count` and `request_id`. The selected product must belong to the bot and allow CDK redemption. Issuance and redemption require `products` and, for a subscription, `subscriptions`. 普通商品、原有订阅商品和内置提醒套餐可使用商品码，外部服务不支持商品码。
+- `POST /api/commerce/cdks/generate-recharge/` accepts `bot`, `currency`, `amount`, `count` and `request_id`. Use TRX or USDT and a positive decimal string with up to six fractional digits. Issuance and redemption require the effective `recharge` module and the bot's recharge-code channel. Neither code type requires TRON or triggers a blockchain operation.
 - Both generation requests take an integer count of 1–500, a new UUID string `request_id` and optionally `expires_at` (a future ISO timestamp with an offset or Z, null or omitted for no expiry). A `201` response contains `batch`, `kind`, `count`, `expires_at` and `codes`. This is the only response that includes plaintext codes. The last six characters are unique within a batch. If eight extra draws cannot resolve collisions the transaction rolls back, the API returns `503` and the original UUID may be retried. Repeated request IDs return `409`, even after expiration. On a lost response, look up the masked batch by `bot` and `request_id`. Revoke inaccessible unused codes before issuing replacements.
 - `GET /api/commerce/cdks/` accepts optional `bot`, `product` (local IDs), `request_id` (UUID), `kind` (`product`, `recharge`) and `status` (`active`, `expired`, `revoked`, `redeemed`). Both the paginated list and `GET /api/commerce/cdks/{uuid}/` return the code ID, batch, target, `telegram_bot_id` as a decimal string, last six characters, timestamps and status. They omit plaintext, digests and request IDs. A single request uses one timestamp for expiration filters, counts and row statuses. A new request reevaluates expiration.
 - `POST /api/commerce/cdks/{uuid}/revoke/` takes only the integer local `bot` ID. A missing or mismatched code returns `404`. A redeemed code returns `409`. Success returns the masked row. Listing and revocation remain available when a child module is disabled.
@@ -527,7 +581,7 @@ The database stores only a SHA-256 digest and the display suffix. Generated plai
 
 ## Commerce subscriptions
 
-`GET /api/commerce/subscriptions/` is a read-only collection with [the same pagination and access rules](#commerce-products). It returns one record per shop account and product, ordered by descending `expires_at`, then descending `id`. It includes expired subscriptions and delisted plans. Filter by `bot` or `status` (`active` when `expires_at` is strictly later than the query time, otherwise `expired`). Search matches part of the current name or latest order's product name, an exact Telegram user ID or the complete latest order UUID with or without hyphens.
+`GET /api/commerce/subscriptions/` 仅供查询，沿用[商品与订阅列表的分页和权限](#commerce-products)。未绑定服务的订阅按账户和商品各一条，服务套餐按账户和服务各一条。同一服务切换套餐沿用原订阅。按 `expires_at`、`id` 降序排列，包含已到期及已下架套餐。可按 `bot`、`service`（本地正整数 ID）和 `status` 筛选。查询时 `expires_at` 严格晚于当前时刻为 `active`，否则为 `expired`。`search` 匹配当前商品名、服务名、最近订单的商品名、完整 Telegram 用户 ID 或最近订单的完整 UUID（可省略连字符）。
 
 | Response fields | Meaning |
 | --- | --- |
@@ -536,7 +590,60 @@ The database stores only a SHA-256 digest and the display suffix. Generated plai
 | `starts_at`, `expires_at`, `status` | ISO 8601 start and exclusive end of the latest continuous period, and its computed status |
 | `latest_order`, `product_name`, `latest_quantity`, `subscription_days` | Public order UUID string, name, integer quantity and integer days per unit from the latest purchase. Later catalog edits preserve these values. |
 
-Only a [confirmed private purchase](#private-telegram-shop) opens or extends a subscription. There is no subscription write endpoint or automatic renewal. Consult the corresponding [order](#commerce-orders) for an individual purchase period.
+服务套餐前后两期首尾相接时，`starts_at` 保留连续生效的起点。新一期实际生效时间晚于原到期时间时，从重购生效时刻重新计起。未绑定服务的旧商品沿用原规则，恰好到期时重购也重置起点。每笔订单仍保留自己的起止时间。
+
+服务订阅额外返回 `service`、`service_name`、`service_kind` 和最近一笔已交付订单的 `reminder_limit`。顶层 `product` 和最近订单字段可能指向尚未开始的套餐。前端按以下两组订单快照展示实际生效和下一期的权益。
+
+| 时段 | 套餐名和额度 | 起止时间 |
+| --- | --- | --- |
+| 当前生效 | `current_product_name`、`current_reminder_limit` | `current_starts_at`、`current_expires_at` |
+| 下一期 | `next_product_name`、`next_reminder_limit` | `next_starts_at`、`next_expires_at` |
+
+对应时段不存在时，名称和时间为 `null`，额度为 `0`。未绑定服务的旧订阅省略这些扩展字段。[私聊购买](#private-telegram-shop)或[兑换适用的商品码](#commerce-cdk-codes)可开通或续期，外部订阅须先确认开通。无自动续费或直接修改订阅的后台接口。每笔新增的时段见[商城订单](#commerce-orders)。
+
+## 订阅资金待办
+
+外部订阅以原商城订单 UUID 作为 `operation_id`。首次下单在同一事务创建订单、冻结余额、预留库存并登记外部开通任务。同一账户的同一服务尚有冻结待核实时，不能再下第二笔。自动核实期限从首次冻结起算两小时，查询和重启不延长。到达截止时间仍未确认时转人工，继续冻结，不能自动退款或解冻。
+
+| 冻结状态 `hold_status` | 订单 `status` | 资金与权益 |
+| --- | --- | --- |
+| `pending` | `pending` | 等待外部确认。占用可用余额和可售库存，尚未扣账。 |
+| `manual` | `pending` | 后台待办和[管理群通知](#订阅管理群)。仅获授权员工可决定资金去向。 |
+| `settled` | `delivered` | 确认开通后扣款、写入唯一消费流水、扣减有限库存、交付订阅并登记到期停服任务。 |
+| `released` | `failed` | 确认未开通后解除冻结和库存预留，不产生扣款或退款流水。 |
+
+后台「订阅异常待办」位于 `/admin/commerce/subscription-cases`。以下请求要求全局权限 `commerce.subscriptions.resolve`，只返回曾转人工的订单。无须另授普通订单和钱包权限，响应不含买家身份或钱包余额。
+
+- `GET /api/commerce/subscription-cases/` 按 `manual_at`、主键升序返回 `{count, next, previous, results}`。支持 `page`、`page_size`（默认 20，最大 100）、`bot`、`status` 和 `search`。默认 `status=manual`，也可选 `settled`、`released`、`all`。搜索匹配商品名或完整操作 UUID（可省略连字符）。
+- 列表项包含 `operation_id`、`bot`、`bot_name`、`product_name`、`service_name`、`currency`、`amount`（十进制字符串）、`quantity`、`status`（冻结状态）、`version`、`created_at`（首次冻结）、`deadline`、`manual_at`、`resolved_at`、`effective_at` 和 `late_result`（空串、`success` 或 `failure`）。
+- `GET /api/commerce/subscription-cases/{operation_id}/` 另含 `order_created_at`、`operator_id`、`reason`、`evidence` 和按版本升序的 `events`。事件含 `kind`、`version`、`created_at`、`effective_at`、`operator_id`、`reason` 和 `evidence`。`kind` 可取 `reserve`、`manual`、`settle`、`release`、`late_success` 或 `late_failure`。
+- `POST /api/commerce/subscription-cases/{operation_id}/resolve/` 仅接受下表中的 JSON 字段，禁止查询参数。操作号指定原订单，不能另外指定扣款金额、账户或商品。
+
+| 字段 | 提交规则 |
+| --- | --- |
+| `version` | 当前待办版本，JSON 整数 1–2147483647。 |
+| `decision` | 已开通提交 `settle`，确认未开通提交 `release`。 |
+| `confirmed` | 核对订单、金额和决定后提交布尔值 `true`。 |
+| `reason`、`evidence` | 必填处理原因和脱敏依据，分别为 1 至 500 个可打印字符的单行文本。 |
+| `effective_at` | 结算必填实际开通时间。使用带时区的 ISO 8601 字符串，秒的小数最多 6 位，不得早于下单或首次冻结，也不得晚于当前时刻。解冻时必须省略。 |
+
+事务内复核员工授权、订单、冻结和库存。成功返回 `200` 和最新详情。字段或时间错误返回 `400`，订单不存在或未转人工返回 `404`。版本过期、相反决定、账目不一致或写入竞争返回 `409`。结果不明时先重读详情。使用原版本、相同决定及相同开通时刻重放不会再次扣款、交付或覆盖首次处理依据。
+
+转人工后到达的外部回执按结果及实际生效时间去重，追加 `late_success` 或 `late_failure` 事件并更新版本。即使与裁决冲突，也不自动更改账目、权益或原裁决。核对时应查看完整事件列表。普通订单的[处理进度](#manual-order-handling)不会触发资金处理。
+
+## 订阅管理群
+
+管理群配置和试发要求具名、已启用的员工超级管理员登录并具备 `commerce.orders`。后台页面 `/admin/commerce/subscription-notifications` 同时检查 `commerce.orders` 和 `commerce.subscriptions.resolve`。每台业务机器人使用自己的 Telegram 身份，向同一个内部管理群发送自己负责的待办通知。
+
+- `GET /api/commerce/subscription-group/` 返回 `version`（64 位小写十六进制字符串）、`chat_id`（负十进制字符串，未绑定为 `null`）、`title`、候选群 `groups` 和机器人 `bots`。每个候选群含 `chat_id`、`title`。机器人含 `id`、`name`、`telegram_bot_id`（十进制字符串或 `null`）、`ready`、`reason`、`last_test` 和 `last_notice`。后两项分别为当前绑定下最近一次试发和业务投递，无记录为 `null`。
+- `PATCH /api/commerce/subscription-group/` 仅提交 `version`、`chat_id`。群必须为有效普通群或超级群，且至少与一台已同步身份的机器人有关联。传 `null` 解绑。成功返回更新后的完整配置。新加入或变更身份的机器人须重新确认绑定。失效绑定下的排队任务取消，已发出的请求可能完成。旧待办仍可在后台查询，不会转投新群。
+- `POST /api/commerce/subscription-group/test/` 仅提交 `version`、本地正整数 `bot`、正十进制字符串 `telegram_bot_id` 和 UUID `request_id`。试发使用固定内容，有效期 10 分钟。首次排队返回 `202` 和投递记录，同号同绑定重放返回 `200` 和原记录。字段错误返回 `400`。版本或绑定变化、同号不同目标、同一绑定已有其他未完成试发或当前无法发送时返回 `409`，先刷新配置核对。
+
+投递记录含 `request_id`、`kind`（`test`、`initial`、`hour`、`summary`）、`status`、`detail`、`created_at`、`finished_at` 和 `attempts`。`ready` 只表示当前配置满足发送条件。`pending`、`sending` 表示排队和发送中，`sent` 表示 Telegram 已受理，实际收件需在群内核对。明确失败或取消分别记为 `failed`、`cancelled`。结果不明记为 `unknown`，不自动重发。可确认的临时失败最多按 30、120、300 秒退避重试三次，同时遵守限流和各阶段截止时间。
+
+领取前和实际发送前均复核机器人共享限流及管理群限流。若仅因限流无法发出，保留原通知，等两处限流都解除后再按阶段时限和待办状态决定是否发送。这次等待不消耗失败重试次数。
+
+转人工时逐单首次通知，仍未处理则满 1 小时再次提醒，之后每台机器人每 24 小时汇总一次。待办清零即停止，停机多日仅发送最近一期汇总。逐单消息只显示来源机器人编号和订单尾四位，汇总只列来源、待办数和最长等待时长。群消息不包含买家身份、金额或处理依据。
 
 ## Commerce filters and totals
 
@@ -544,9 +651,9 @@ The 订单系统 menu keeps 订单中心 (`/admin/commerce/center`), 商城订�
 
 `GET /api/commerce/order-center/` returns `count`, `next`, `previous`, `results` and `summary`. Each row has the original list fields plus `kind` (`shop` or `recharge`). Both sources share one descending creation-time order before pagination. Ties place shop orders first and use descending primary key within each source. The server includes shop rows for `commerce.orders.read` and recharge rows for `commerce.recharges`. At least one capability is required. Each of `summary.shop` and `summary.recharge` has its source's full filtered totals, or null when unauthorized. The existing endpoints handle detail and permitted actions.
 
-The center accepts `bot`, `currency`, `created_from`, `created_to` and `search` using the source filters below. Optional `pending=true` selects paid shop orders and effectively pending recharges. This filter and the summary counts use the transaction status regardless of manual handling progress. A row that stops matching during concurrent review or delivery may disappear before serialization. Refresh to recompute counts. For loopback development on an older service missing this endpoint, the UI merges only complete authorized lists of up to 100 rows per source. It refuses partial lists.
+The center accepts `bot`, `currency`, `created_from`, `created_to` and `search` using the source filters below. Optional `pending=true` selects shop orders in `paid` or `pending` status and effectively pending recharges. This filter and the summary counts use the transaction status regardless of manual handling progress. A row that stops matching during concurrent review or delivery may disappear before serialization. Refresh to recompute counts. For loopback development on an older service missing this endpoint, the UI merges only complete authorized lists of up to 100 rows per source. It refuses partial lists.
 
-The order and recharge lists accept optional `currency` (`TRX` or `USDT`), `created_from` and `created_to` (inclusive calendar dates in Asia/Shanghai, `YYYY-MM-DD`). Repeating a filter, an invalid date or a reversed range returns `400`. Pagination adds `summary` for all matching pages. `summary.status_counts` maps every status to its count, including zero. `summary.amounts` maps TRX and USDT to separate decimal strings, counting credited recharges or paid and delivered orders. Shop order amounts include both balance and CDK orders and represent product order value. They do not indicate wallet debits or chain receipts. Recharge expiry uses the same effective status as the list.
+The order and recharge lists accept optional `currency` (`TRX` or `USDT`), `created_from` and `created_to` (inclusive calendar dates in Asia/Shanghai, `YYYY-MM-DD`). Repeating a filter, an invalid date or a reversed range returns `400`. Pagination adds `summary` for all matching pages. `summary.status_counts` includes zero counts for every recharge status and for `paid` and `delivered` shop orders. The shop counts for `pending` and `failed` appear only when nonzero. `summary.amounts` maps TRX and USDT to separate decimal strings, counting credited recharges or paid and delivered orders. Shop order amounts include both balance and CDK orders and represent product order value. They do not indicate wallet debits or chain receipts. Recharge expiry uses the same effective status as the list.
 
 Details and order delivery responses add `ledger`, either null or an object with signed decimal `amount`, `currency` and `created_at`. A matching recharge credit is positive. An order debit is negative. Missing or inconsistent links return null. Internal ledger references are omitted.
 
@@ -567,11 +674,13 @@ The transaction rechecks authenticated staff permissions and locks the order for
 
 Shop order list and detail requests require `commerce.orders.read`. Eligible direct loopback development sessions can read both order types and their linked ledger entries, and mark handling progress. Forwarded requests, authenticated accounts and installations requiring login never inherit development access. Active staff superusers also receive `commerce.orders`. Only this capability permits confirming delivery, configuring receiving addresses and reading wallet balances with the required directory permission. The commerce reviewer role grants no shop order access. Session and CSRF rules apply.
 
-- `GET /api/commerce/orders/` lists orders newest first with standard pagination (`page`, `page_size`). Filter by local `bot` ID and `status` (`paid` or `delivered`). The `search` parameter matches a complete order UUID with or without hyphens, an exact numeric Telegram user ID or a substring of the product name at purchase.
-- `GET /api/commerce/orders/{public_id}/` returns a single order. List items and detail responses contain `handling_status`, `handling_version`, `public_id`, `bot`, `bot_name`, `telegram_bot_id`, `telegram_user_id`, `product_name`, `quantity`, `currency`, `unit_price`, `total`, `payment_channel` (`balance` or `cdk`), `status`, `created_at` and nullable `delivered_at`. Both Telegram IDs are always decimal strings on these endpoints. Prices are decimal strings in whole currency units with up to six fractional digits. The local bot ID and quantity are integers. Detail `ledger` is a debit snapshot for balance orders and `null` for CDK orders.
-- `POST /api/commerce/orders/{public_id}/deliver/` accepts only a JSON object with the local bot ID, e.g. `{"bot": 1}`. After actual fulfillment, an administrator confirms delivery. The transaction checks the administrator again and updates only a matching `paid` order. The response contains the full order. A retry returns the original delivery timestamp without further changes to stock, balance or ledger. Invalid input returns `400`. A missing order or mismatched bot returns `404`. After an unknown outcome, refresh the detail before repeating the action.
+- `GET /api/commerce/orders/` lists orders newest first with standard pagination (`page`, `page_size`). Filter by local `bot` ID and `status` (`pending`, `paid`, `delivered` or `failed`). The `search` parameter matches a complete order UUID with or without hyphens, an exact numeric Telegram user ID or a substring of the product name at purchase.
+- `GET /api/commerce/orders/{public_id}/` returns a single order. List items and detail responses contain `handling_status`, `handling_version`, `public_id`, `bot`, `bot_name`, `telegram_bot_id`, `telegram_user_id`, `product_name`, `quantity`, `currency`, `unit_price`, `total`, `payment_channel` (`balance` or `cdk`), `status`, `created_at` and nullable `delivered_at`. Both Telegram IDs are always decimal strings on these endpoints. Prices are decimal strings in whole currency units with up to six fractional digits. The local bot ID and quantity are integers. Only `paid` or `delivered` balance orders can have a debit snapshot in `ledger`. CDK, pending and failed orders return `null`.
+- `POST /api/commerce/orders/{public_id}/deliver/` accepts only a JSON object with the local bot ID, e.g. `{"bot": 1}`. After actual fulfillment, an administrator confirms delivery. The transaction checks the administrator again and updates only a matching `paid` order. A `pending` or `failed` order returns `409`. The response contains the full order. A retry returns the original delivery timestamp without further changes to stock, balance or ledger. Invalid input returns `400`. A missing order or mismatched bot returns `404`. After an unknown outcome, refresh the detail before repeating the action.
 
-Subscription orders also return `subscription_days` (integer days per unit), `subscription_starts_at` and `subscription_expires_at` (ISO 8601 timestamps) in lists, center rows, details and delivery responses. These timestamps describe only the interval added by this order. Checkout sets `status="delivered"` and `delivered_at=created_at`, even if an extension begins later. Changing handling progress or repeating delivery leaves the period intact. Ordinary orders, including historical orders, omit all three subscription fields.
+订阅订单在列表、订单中心、详情和交付响应中增加每份天数 `subscription_days` 及本单新增时段的 `subscription_starts_at`、`subscription_expires_at`（ISO 8601 时间，未交付时为 `null`）。普通商品省略这三项。原有订阅和内置提醒套餐在购买或兑换时自动交付，`delivered_at=created_at`。外部服务确认开通后以实际开通时间记录 `delivered_at`。续费时，本单时段可能晚于交付时间开始。变更处理进度或重复确认交付不会改动时段。
+
+服务套餐订单另含 `service`、`reminder_limit`、`hold_status`、`hold_amount`。没有冻结记录时后两项为 `null`。有冻结记录时，`hold_amount` 始终是原冻结金额的十进制字符串，只有 `pending`、`manual` 仍占用余额。资金处理规则见[订阅资金待办](#订阅资金待办)。
 
 ## Commerce recharges
 
@@ -605,11 +714,11 @@ Only authenticated active staff superusers with `commerce.orders` can access rec
 
 The shop lists enabled products for the current local bot. The `shop` button's `products` action controls 商品列表, 我的订阅, purchase and renewal. When that action is enabled, the shop home shows 我的订阅 if the bot lists a plan or the requester has a subscription record. The private list shows six subscriptions per page for this account, including expired or delisted plans. Sold-out and delisted plans keep existing periods and cannot be renewed while unavailable.
 
-The user selects 1, 2, 5 or 10 units subject to stock and confirms a ten-minute quote. The quote binds the button, Telegram bot identity, user, product, name, currency, unit price, quantity and days per unit. Confirmation rechecks availability, terms, stock and balance. The SQL transaction locks the account and product, then the existing subscription if applicable. The order, debit, ledger entry, finite stock reduction and subscription commit together. Failed writes and unsupported expiry dates leave all unchanged. Prices and balances use integer smallest units with six decimal places for both supported currencies. Ordinary products still require manual delivery.
+买家按可售库存选择 1、2、5 或 10 份并确认十分钟内有效的报价。报价绑定入口按钮、Telegram 机器人身份、买家、商品、名称、币种、单价、份数、每份天数、服务和提醒额度。确认时复核可售条件、套餐条款、可售库存和可用余额。SQL 事务依次锁定账户、商品及适用的订阅。普通商品和内置套餐在同一事务提交订单、扣款、流水、有限库存扣减及适用的订阅权益。普通商品仍须人工交付。外部套餐走[先冻结再确认](#订阅资金待办)流程。写入失败或日期超出支持范围时回滚。TRX 和 USDT 均按六位小数的最小单位整数记账。
 
-A plan takes effect immediately on first purchase or when the previous period has expired, including the exact expiry instant. Otherwise the new interval begins at the previous expiry and the continuous start stays unchanged. Each order adds `subscription_days × quantity` days of 24 hours each. Distinct confirmed quotes extend the same account's plan in sequence. Reconfirming the same valid quote returns the original order and its own period, even after a later renewal. After quote expiry, consult 我的订单 to verify an uncertain outcome. Subsequent purchases require fresh confirmation. Subscription status depends on the stored expiry and needs no background process or new Redis keys.
+每笔已交付订单增加 `subscription_days × quantity` 天，每天 24 小时，增加份数不叠加同时启用的提醒额度。首次开通或旧时段已结束时从实际开通时刻起算，有效期内续订则从原到期时刻顺延。起点包含、终点不包含，到期时停止服务。多次确认同一有效报价返回原订单，后续续费不会改写原订单的时段。报价过期后通过「我的订单」核对结果，新购须重新确认。
 
-The profile provides 我的钱包, 充值, 余额明细 and 我的订单. The wallet shows both balances and the number of pending claims. Statements, claims and orders use six rows per page and scope each lookup to the local bot, the current Telegram bot ID and the private sender. Reading an empty wallet leaves the account uncreated. Statements show signed credits and debits, with public order numbers for purchases and matched recharges. Internal ledger references stay private. Historical claims and orders remain visible from enabled personal menus when the shop closes. Old `shop` callbacks still work.
+The profile provides 我的钱包, 充值, 余额明细 and 我的订单. The wallet shows both available balances, any frozen amounts and the number of pending claims. Statements, claims and orders use six rows per page and scope each lookup to the local bot, the current Telegram bot ID and the private sender. Reading an empty wallet leaves the account uncreated. Statements show signed credits and debits, with public order numbers for purchases and matched recharges. Internal ledger references stay private. Historical claims and orders remain visible from enabled personal menus when the shop closes. Old `shop` callbacks still work.
 
 An enabled `recharge` or `shop` entry and an enabled mainnet receiving address for the verified bot identity allow automatic recharge orders. The private recharge menu or `/shop_recharge` opens asset selection. Selecting TRX or USDT starts a ten-minute SQL draft with the currency, owner, source button and address. A positive plain decimal input with at most two fractional digits creates the order. The bot checks the source, locks the account and receiving configuration, and rejects stale addresses or a changed bot identity. Draft consumption, order creation and the pending reply commit with the update receipt. On retry the bot checks the order before repeating instructions. A menu change, administrator reply draft, `/cancel` or `/start` can end amount entry. Older drafts without a currency cannot open orders.
 
@@ -620,6 +729,18 @@ Both the normal block scanner and the [solidified window check](#automatic-recha
 The order, balance, ledger credit keyed by normalized transaction hash and event index, and private notification are committed in one SQL transaction. The notification has one row per order with the post-credit balance. The `recharge` lane of `process_private_messages` checks the original bot, enabled status and private recipient before delivery. It leases a due row and marks it sent after Telegram accepts it. Temporary failures retry after 30, 60, 120 and 240 seconds and then hourly. Rejected destinations retry hourly, invalid credentials are rechecked and rate limits are shared with other private tasks. Disabled or changed identities pause delivery. After an ambiguous network result or lost acknowledgement Telegram may receive the same order notice again. Delivery never re-credits the balance.
 
 Migration `0034` assigns deterministic `RCL<id>` numbers to existing requests. An existing TXID can retrieve the user's matching record. An unknown hash cannot open a claim. Only historical requests with no expected amount can still be reviewed or rejected by staff. Enabled receiving addresses and historical claims retain the existing Redis observation and SQL archive lookup behavior. An event matching an automatic order's payment window cannot be allocated to a historical claim.
+
+### 私人定时提醒
+
+买家在购买所用机器人的私聊中发送 `/reminders` 或从「我的订阅」进入。提醒按账户与服务独立管理，不依赖 TRON 地址监控。支持查看、新增、编辑、暂停、恢复和确认删除。到期后仍可查看和删除。后台接口不提供提醒正文。
+
+选择频率后由本人直接回复机器人提示，在 10 分钟内确认或发送 `/cancel` 取消。时间按北京时间解析，正文为 1–1000 个字符的纯文本。一次性提醒可输入 `2030-12-31 18:30 整理月报`，每日可输入 `08:30 查看日程`，每周可输入 `周一 08:30 整理周报`。转发内容不能提交，过期草稿会清除正文。提醒和草稿正文加密存储，删除提醒时清除正文。确认时复核归属、时段与计划版本，旧确认不能跨期生效。
+
+当前时段的 `reminder_limit` 限制同时启用的条数。下一期额度降低时可预选保留项，生效时优先保留仍启用的已选项。未选满的部分按下次触发时间、计划 ID 升序补足，超额自动暂停。交接时若上一期的触发仍有可能发送，由调度器根据实际轮询窗口确认保留项。提前打开菜单不会让已错过的一次性提醒占用下一期名额。额度回升后须由买家手动恢复。
+
+同一计划和计划触发时刻只记录一次。连续轮询跨过无空档的续订点时，首次正常调度仍可投递，发送前先复核新额度。网络中断或重启错过的触发记为 `missed`，到期拦截记为 `expired`，均不补发。发送结果未知记为 `unknown`，不重发。周期提醒仍按原定星期和时分计算下一次。Telegram 受理时间与买家实际收件时间应分别核对。
+
+多进程同时处理降额交接时，尚未确定能否保留的提醒暂缓发送。只有传输器确认没有发起请求且计划版本未变，才允许在原两秒轮询窗口内重新判定。投递记录分开保存领取时间和请求发起时间。若进程在写回结果前退出，请求发起时间可以为空，不能据此重发。
 
 ## Personal Bark notifications
 
@@ -682,7 +803,7 @@ The live lookup returns one Telegram card. It shares paragraph breaks and copyab
 
 The lookup samples up to 20 confirmed records for the configured USDT contract and 200 confirmed account operations. It counts matching USDT transfers in that window, separates self-transfers and shows up to five recent TRX and USDT transfers in descending time order. Resource operations can displace TRX transfers from this sample. Valid transaction hashes give the amounts TRONSCAN text links. Two inline buttons lead to the account and transfer list. The worker persists the rendered text, optional entities and keyboard before sending and reuses them on retry. Older rendered tasks without entities remain deliverable. Mismatched account data and invalid balances use the existing lookup retry path.
 
-Run `python manage.py process_private_messages` for the separate support, lookup, recharge, +888 price and broadcast lanes. The recharge lane delivers the commerce outbox described under [Private Telegram Shop](#private-telegram-shop). The supervisor requires both the `telegram` network permission and the `telegram` polling and delivery module. It schedules this worker only while at least one lane is eligible. The support, lookup, recharge, price and broadcast lanes require `support`, `tron`, both `recharge` and `tron`, `price_888` and `broadcasts`, respectively. Disabling one lane leaves eligible lanes running. Before the first save, the [local launcher](../README.md#本地启动) honors legacy startup options. It requires the `telegram` permission, supports a bounded `--once` pass, and uses the `tron` permission with the existing TRONGrid configuration for live queries. On Unix the standalone and launcher-managed continuous private workers share a per-database lock. Managed workers and single passes still use the database leases. On MySQL the lease claim and the pre-send reservation each keep their conditions in a single UPDATE. A correlated EXISTS checks the bot and, when applicable, credentials and the support administrator list at write time. For support and lookup tasks, confirmed progress is persisted per inbound receipt and destination. The worker clears the task payload at completion. It prunes completed task records after seven days once the related tasks and reply links no longer need them. The worker rechecks identity and admin authorization when reserving an outbound request, respects rate limits, and bounds retries on transient errors. A request already reserved can finish after a configuration change. Unknown Telegram send outcomes may produce a duplicate on retry. Managed Docker uses the same conditions when the image includes the updated supervisor and the selected release provides the command.
+Run `python manage.py process_private_messages` for the separate support, lookup, recharge, +888 price, broadcast and [subscription lanes](#network-runtime-controls). The recharge lane delivers the commerce outbox described under [Private Telegram Shop](#private-telegram-shop). The supervisor requires both the `telegram` network permission and the `telegram` polling and delivery module. It schedules this worker only while at least one lane is eligible. The support, lookup, recharge, price and broadcast lanes require `support`, `tron`, both `recharge` and `tron`, `price_888` and `broadcasts`, respectively. Each subscription lane requires `subscriptions`. Disabling one lane leaves eligible lanes running. Before the first save, the [local launcher](../README.md#本地启动) honors legacy startup options. It requires the `telegram` permission, supports a bounded `--once` pass, and uses the `tron` permission with the existing TRONGrid configuration for live queries. On Unix the standalone and launcher-managed continuous private workers share a per-database lock. Managed workers and single passes still use the database leases. On MySQL the lease claim and the pre-send reservation each keep their conditions in a single UPDATE. A correlated EXISTS checks the bot and, when applicable, credentials and the support administrator list at write time. For support and lookup tasks, confirmed progress is persisted per inbound receipt and destination. The worker clears the task payload at completion. It prunes completed task records after seven days once the related tasks and reply links no longer need them. The worker rechecks identity and admin authorization when reserving an outbound request, respects rate limits, and bounds retries on transient errors. A request already reserved can finish after a configuration change. Unknown Telegram send outcomes may produce a duplicate on retry for support or lookup. Reminder and subscription group deliveries do not retry unknown send outcomes. Managed Docker uses the same conditions when the image includes the updated supervisor and the selected release provides the command.
 
 ## Telegram Users and Groups
 
@@ -697,7 +818,7 @@ List responses use `{count, next, previous, results}`. Use `page` and `page_size
 
 Lists and details for users, groups and members accept a single `bot` query parameter with the positive local bot ID. Empty, repeated and invalid IDs return `400`. Without it the legacy global directory is preserved. With it, results include `bot` and `bot_name`, preserve existing primary keys and restrict search, counts, ordering and timestamps to that bot. An unrelated detail returns `404`. The admin UI selects a bot and carries its ID from group to member lookup. Migration `0030` seeds existing relationships from known public profiles and attributed group activity. Historical anonymous and service messages without a reliable bot association are counted only in global totals.
 
-Bot-scoped user lists and details include [identity and balance version fields](#commerce-users-and-balance-adjustments) alongside `trx_balance` and `usdt_balance` for callers with both `directory.read` and `commerce.orders`. They are decimal strings with up to six fractional digits for the local bot, its current Telegram bot ID and the selected user. A missing account returns `"0"` without creating a wallet. Unbound bots return null. Global queries and directory-only callers omit both fields. User responses are not cached.
+Bot-scoped user lists and details include [identity and balance version fields](#commerce-users-and-balance-adjustments) alongside `trx_balance`, `usdt_balance`, `trx_frozen`, `usdt_frozen`, `trx_available` and `usdt_available` for callers with both `directory.read` and `commerce.orders`. They are decimal strings with up to six fractional digits for the local bot, its current Telegram bot ID and the selected user. A missing account returns `"0"` without creating a wallet. Unbound bots return null. Global queries and directory-only callers omit all six amounts. User responses are not cached.
 
 User filters: `is_active`, `is_bot`, `language_code`. User ordering fields: `telegram_id`, `first_seen_at`, `last_seen_at`, `message_count`.
 
@@ -1014,8 +1135,22 @@ The scan and delivery commands surface fixed Redis diagnostics for connection co
 
 ## 员工与权限管理
 
-`GET /api/staff/` 的分页对象增加 `has_active_superuser`。它表示全库中是否存在已启用、用户名非空的员工超级管理员，不受搜索或分页影响。客户端仅在本机开发身份收到明确的 `false` 时提示创建首个超级管理员。旧接口缺失该字段时不推断账号状态。
+所有员工接口要求 `staff.manage` 能力和生效的 `staff` 模块。`GET /api/staff/` 返回后台员工分页列表。分页对象有两个独立的布尔字段。
 
-员工记录的 `is_superuser` 只读，独立于普通角色组。首个账号由部署者在同一数据库执行 `uv run --locked python manage.py createsuperuser` 创建。本机免登录身份可以查看超级管理员，对其执行 `PUT`、`PATCH` 或 `DELETE` 返回 HTTP 403，不修改账号。修改网络许可仍需登录具名员工超级管理员。
+- `has_active_superuser` 反映全库中是否存在已启用且用户名非空的员工超级管理员，不受搜索或分页影响。客户端仅在本机开发身份收到明确的 `false` 时提示创建首个超级管理员。旧接口缺失该字段时不推断账号状态。
+- `can_manage_subscription_grants` 表示当前操作者能否授予或撤销全局订阅资金权限。只有已登录、已启用的具名员工超级管理员具备此权限。
 
-`GET /api/staff/` 返回具名后台员工分页列表。`POST /api/staff/` 创建员工，必须提供 `username`、至少 10 位 `password`，可选 `name`、`email` 和角色数组 `roles`。`PATCH /api/staff/{id}/` 可更新姓名、邮箱、启用状态、角色和密码，密码只写入不回显。`DELETE /api/staff/{id}/` 停用员工并保留历史记录。所有接口需要 `staff.manage` 能力并受 `staff` 模块开关保护。不能停用当前登录账号或最后一个启用的超级管理员。角色值为 `Bot 只读`、`Bot 运营` 和 `Bot 商城审核`，角色权限沿用现有后台能力矩阵。
+员工记录的 `is_superuser` 只读，独立于普通角色。首个账号由部署者在同一数据库执行 `uv run --locked python manage.py createsuperuser` 创建。修改网络许可仍需登录具名员工超级管理员。
+
+| 请求 | 行为 |
+| --- | --- |
+| `POST /api/staff/` | 创建员工，必填 `username` 和至少 10 个字符的 `password`。可提交 `name`、`email`、`is_active`、`roles` 和独立资金授权。 |
+| `GET /api/staff/{id}/` | 查看员工资料。密码只写，不回显。 |
+| `PATCH /api/staff/{id}/`、`PUT /api/staff/{id}/` | 更新员工资料、启用状态、普通角色、密码或独立资金授权。完整更新还需提交 `username`。 |
+| `DELETE /api/staff/{id}/` | 停用并保留历史，成功返回 `204`。停用当前登录账号或最后一名启用的员工超级管理员返回 `400`。 |
+
+`roles` 只接受 `Bot 只读`、`Bot 运营` 和 `Bot 商城审核`。更新此数组保留独立授权及其他组。单独的 `can_resolve_subscriptions` 必须为 JSON 布尔值。传 `true` 授权已启用的具名普通员工处理所有机器人的[订阅资金待办](#订阅资金待办)，传 `false` 撤权，省略时保留原授权。具名员工超级管理员自带该能力，对其写入该字段返回 `400`。本机免登录身份不能提交该字段，也不能修改或停用超级管理员、已获该授权的员工，违反时返回 `403`。
+
+员工行中的 `can_resolve_subscriptions` 仅表示是否加入 `Bot 订阅资金处理` 组。此组须具有 `telegram_tron_bot_subscription_resolver` 权限标记才会授予能力。当前登录者的实际权限以 `GET /api/backoffice/session/` 中的 `commerce.subscriptions.resolve` 为准。停用后不能行使权限，但仍保留组成员关系。需要永久撤权时一并提交 `{"is_active":false,"can_resolve_subscriptions":false}`。
+
+具名操作者的员工变更、授权和 Django Admin 审计记录在同一事务提交。数据库写入结果无法确认时返回 `503`，先刷新员工及权限后再决定是否重试。

@@ -12,10 +12,17 @@ from django.http import HttpRequest
 READ_ONLY_GROUP = "Bot 只读"
 OPERATOR_GROUP = "Bot 运营"
 COMMERCE_REVIEWER_GROUP = "Bot 商城审核"
+SUBSCRIPTION_RESOLVER_GROUP = "Bot 订阅资金处理"
+SUBSCRIPTION_RESOLVE = "commerce.subscriptions.resolve"
 BACKOFFICE_ROLE_PERMISSIONS = {
     READ_ONLY_GROUP: "telegram_tron_bot_read_only_role",
     OPERATOR_GROUP: "telegram_tron_bot_operator_role",
     COMMERCE_REVIEWER_GROUP: "telegram_tron_bot_commerce_reviewer_role",
+}
+# 资金权限独立于员工表单的普通角色，旧客户端提交全部普通角色也不能授予它。
+BACKOFFICE_GROUP_PERMISSIONS = {
+    **BACKOFFICE_ROLE_PERMISSIONS,
+    SUBSCRIPTION_RESOLVER_GROUP: "telegram_tron_bot_subscription_resolver",
 }
 
 _READ_ONLY_CAPABILITIES = frozenset({"dashboard.read", "tron.read", "logs.read"})
@@ -27,6 +34,7 @@ _GROUP_CAPABILITIES = {
     READ_ONLY_GROUP: _READ_ONLY_CAPABILITIES,
     OPERATOR_GROUP: _OPERATOR_CAPABILITIES,
     COMMERCE_REVIEWER_GROUP: _RECHARGE_CAPABILITIES | {"dashboard.read"},
+    SUBSCRIPTION_RESOLVER_GROUP: frozenset({SUBSCRIPTION_RESOLVE}),
 }
 _ADMIN_CAPABILITIES = _OPERATOR_CAPABILITIES | {
     "bots.manage", "accounts.manage", "tron.manage", "logs.manage", "settings.manage",
@@ -106,12 +114,28 @@ def _backoffice_group_names(user, permissions, *, lock: bool = False):
 def backoffice_user_capabilities(user, *, lock: bool = False) -> frozenset[str]:
     if not user.is_authenticated or not user.is_active:
         return frozenset()
+    named_staff = user.is_staff and bool(user.get_username().strip())
     if user.is_superuser:
         # 已登录账号只按自身角色授权，不继承本机免登录身份。
-        return _STAFF_ADMIN_CAPABILITIES if user.is_staff else _ADMIN_CAPABILITIES
-    groups = _backoffice_group_names(user, BACKOFFICE_ROLE_PERMISSIONS, lock=lock)
+        if not user.is_staff:
+            return _ADMIN_CAPABILITIES
+        return _STAFF_ADMIN_CAPABILITIES | {SUBSCRIPTION_RESOLVE} if named_staff else _STAFF_ADMIN_CAPABILITIES
+    permissions = BACKOFFICE_GROUP_PERMISSIONS if named_staff else BACKOFFICE_ROLE_PERMISSIONS
+    groups = _backoffice_group_names(user, permissions, lock=lock)
     capabilities = frozenset().union(*(_GROUP_CAPABILITIES[name] for name in groups))
     return capabilities if user.is_staff else capabilities - _RECHARGE_CAPABILITIES
+
+
+def can_resolve_subscriptions(user, *, lock: bool = False) -> bool:
+    """结算或解冻前，调用方应先在同一事务内锁定并重新读取员工账号。"""
+    return SUBSCRIPTION_RESOLVE in backoffice_user_capabilities(user, lock=lock)
+
+
+def is_named_staff_admin(user) -> bool:
+    return bool(
+        user.is_authenticated and user.is_active and user.is_staff and user.is_superuser
+        and user.get_username().strip()
+    )
 
 
 def backoffice_request_capabilities(request: HttpRequest) -> frozenset[str]:
@@ -138,4 +162,4 @@ def has_superuser_session(request: HttpRequest) -> bool:
 
 
 def can_manage_network(request: HttpRequest) -> bool:
-    return bool(has_superuser_session(request) and request.user.is_staff and request.user.get_username().strip())
+    return is_named_staff_admin(request.user)

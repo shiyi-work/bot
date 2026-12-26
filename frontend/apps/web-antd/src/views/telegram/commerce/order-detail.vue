@@ -15,11 +15,17 @@ import {
 } from '#/api/commerce-orders';
 import { useAuthStore } from '#/store';
 
-import { formatCommerceTime, paymentLabel } from './commerce-display';
+import {
+  formatCommerceTime,
+  orderStatus,
+  paymentLabel,
+} from './commerce-display';
 import CommerceLedger from './commerce-ledger.vue';
 import OrderHandling from './order-handling.vue';
 
-type OrderTarget = Partial<Pick<CommerceOrder, 'handling_status' | 'status'>> &
+type OrderTarget = Partial<
+  Pick<CommerceOrder, 'handling_status' | 'hold_status' | 'status'>
+> &
   Pick<
     CommerceOrder,
     'bot' | 'public_id' | 'telegram_bot_id' | 'telegram_user_id'
@@ -36,6 +42,17 @@ const canRead = computed(
 );
 const detail = shallowRef<CommerceOrder>();
 const isCdk = computed(() => detail.value?.payment_channel === 'cdk');
+const debited = computed(
+  () =>
+    !isCdk.value &&
+    (detail.value?.status === 'paid' || detail.value?.status === 'delivered'),
+);
+const manualDelivery = computed(
+  () =>
+    canDeliver.value &&
+    detail.value?.status === 'paid' &&
+    !detail.value.service,
+);
 const loading = shallowRef(false);
 const confirming = shallowRef(false);
 const saving = shallowRef(false);
@@ -72,6 +89,7 @@ async function refresh() {
     if (
       previous.status !== undefined &&
       (order.status !== previous.status ||
+        order.hold_status !== previous.hold_status ||
         order.handling_status !== previous.handling_status)
     )
       emit('updated');
@@ -94,11 +112,11 @@ async function deliver() {
   const order = detail.value;
   if (
     !canRead.value ||
-    !canDeliver.value ||
+    !manualDelivery.value ||
     !confirming.value ||
     busy.value ||
     loading.value ||
-    order?.status !== 'paid'
+    !order
   )
     return;
   saving.value = true;
@@ -165,15 +183,25 @@ onBeforeUnmount(() => lifetime.abort());
           <tr>
             <th scope="row">交易状态</th>
             <td>
-              <Tag v-if="detail.status === 'paid'" color="processing">
-                待交付
+              <Tag :color="orderStatus(detail.status).color">
+                {{ orderStatus(detail.status).label }}
               </Tag>
-              <Tag v-else color="success">已交付</Tag>
             </td>
           </tr>
           <tr>
             <th scope="row">支付方式</th>
-            <td>{{ paymentLabel(detail.payment_channel) }}</td>
+            <td>{{ paymentLabel(detail) }}</td>
+          </tr>
+          <tr v-if="detail.hold_status && detail.hold_amount != null">
+            <th scope="row">
+              {{
+                detail.hold_status === 'manual' ||
+                detail.hold_status === 'pending'
+                  ? '当前冻结金额'
+                  : '原冻结金额'
+              }}
+            </th>
+            <td>{{ detail.hold_amount }} {{ detail.currency }}</td>
           </tr>
           <tr v-if="detail.handling_status">
             <th scope="row">人工处理</th>
@@ -184,6 +212,12 @@ onBeforeUnmount(() => lifetime.abort());
                 @busy-change="handlingBusy = $event"
                 @updated="onHandled"
               />
+              <p
+                v-if="detail.hold_status === 'manual'"
+                class="text-muted-foreground text-xs"
+              >
+                标记跟进进度不会结算或解冻。请由授权员工在「订阅异常待办」核实开通结果。
+              </p>
             </td>
           </tr>
           <tr>
@@ -208,13 +242,16 @@ onBeforeUnmount(() => lifetime.abort());
             <th scope="row">下单时间</th>
             <td>{{ formatCommerceTime(detail.created_at) }}</td>
           </tr>
-          <tr
-            v-if="
-              detail.subscription_days &&
-              detail.subscription_starts_at &&
-              detail.subscription_expires_at
-            "
-          >
+          <tr v-if="detail.service">
+            <th scope="row">订阅服务</th>
+            <td>
+              #{{ detail.service }}
+              <span v-if="detail.reminder_limit">
+                · 最多启用 {{ detail.reminder_limit }} 条提醒</span
+              >
+            </td>
+          </tr>
+          <tr v-if="detail.subscription_days">
             <th scope="row">本次订阅</th>
             <td>
               <div>
@@ -222,10 +259,22 @@ onBeforeUnmount(() => lifetime.abort());
                 {{ detail.quantity }} 份，合计
                 {{ detail.subscription_days * detail.quantity }} 天
               </div>
-              <div class="text-muted-foreground text-xs tabular-nums">
+              <div
+                v-if="
+                  detail.subscription_starts_at &&
+                  detail.subscription_expires_at
+                "
+                class="text-muted-foreground text-xs tabular-nums"
+              >
                 {{ formatCommerceTime(detail.subscription_starts_at) }} 至
                 {{ formatCommerceTime(detail.subscription_expires_at) }}
               </div>
+              <span
+                v-else-if="detail.status === 'pending'"
+                class="text-muted-foreground text-xs"
+              >
+                待确认开通时间
+              </span>
             </td>
           </tr>
           <tr v-if="detail.delivered_at">
@@ -240,7 +289,9 @@ onBeforeUnmount(() => lifetime.abort());
             <th scope="col">商品</th>
             <th scope="col">单价</th>
             <th scope="col">数量</th>
-            <th scope="col">{{ isCdk ? '商品价值' : '实付金额' }}</th>
+            <th scope="col">
+              {{ isCdk ? '商品价值' : debited ? '实付金额' : '订单金额' }}
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -253,7 +304,7 @@ onBeforeUnmount(() => lifetime.abort());
             </td>
           </tr>
         </tbody>
-        <tfoot v-if="!isCdk && detail.ledger !== undefined">
+        <tfoot v-if="debited && detail.ledger !== undefined">
           <tr>
             <th scope="row">余额流水</th>
             <td colspan="3">
@@ -263,7 +314,7 @@ onBeforeUnmount(() => lifetime.abort());
         </tfoot>
       </table>
       <Alert
-        v-if="confirming && canDeliver"
+        v-if="confirming && manualDelivery"
         class="mt-3"
         show-icon
         type="warning"
@@ -272,7 +323,7 @@ onBeforeUnmount(() => lifetime.abort());
       />
     </template>
     <template #footer>
-      <template v-if="confirming && canDeliver">
+      <template v-if="confirming && manualDelivery">
         <Button :disabled="saving" @click="confirming = false">取消</Button>
         <Button type="primary" :loading="saving" @click="deliver">
           确认已交付
@@ -284,7 +335,7 @@ onBeforeUnmount(() => lifetime.abort());
           刷新订单
         </Button>
         <Button
-          v-if="canDeliver && !error && !loading && detail?.status === 'paid'"
+          v-if="manualDelivery && !error && !loading"
           type="primary"
           :disabled="handlingBusy"
           @click="confirming = true"

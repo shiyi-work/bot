@@ -2,11 +2,12 @@
  * 参考 https://github.com/jspm/vite-plugin-jspm，调整为需要的功能
  */
 import type { GeneratorOptions } from '@jspm/generator';
+import type { DefaultTreeAdapterTypes } from 'parse5';
 import type { Plugin } from 'vite';
 
 import { Generator } from '@jspm/generator';
-import { load } from 'cheerio';
 import { minify } from 'html-minifier-terser';
+import { defaultTreeAdapter, html as htmlSpec, parse, serialize } from 'parse5';
 
 const DEFAULT_PROVIDER = 'jspm.io';
 
@@ -160,11 +161,8 @@ async function viteImportMapPlugin(
             options.defaultProvider || DEFAULT_PROVIDER,
           );
 
-          const resultHtml = await injectShimsToHtml(
-            html,
-            esModuleShimsSrc || '',
-          );
-          html = await minify(resultHtml || html, {
+          const resultHtml = injectShimsToHtml(html, esModuleShimsSrc || '');
+          html = await minify(resultHtml, {
             collapseWhitespace: true,
             minifyCSS: true,
             minifyJS: true,
@@ -180,7 +178,7 @@ async function viteImportMapPlugin(
                 },
                 injectTo: 'head-prepend',
                 tag: 'script',
-                children: `${JSON.stringify(importmapJson)}`,
+                children: scriptJson(importmapJson),
               },
             ],
           };
@@ -191,55 +189,73 @@ async function viteImportMapPlugin(
   ];
 }
 
-async function injectShimsToHtml(html: string, esModuleShimUrl: string) {
-  const $ = load(html);
-
-  const $script = $(`script[type='module']`);
-
-  if (!$script) {
-    return;
-  }
-
-  const entry = $script.attr('src');
-
-  $script.removeAttr('type');
-  $script.removeAttr('crossorigin');
-  $script.removeAttr('src');
-  $script.html(`
-if (!HTMLScriptElement.supports || !HTMLScriptElement.supports('importmap')) {
-  self.importShim = function () {
-      const promise = new Promise((resolve, reject) => {
-          document.head.appendChild(
-              Object.assign(document.createElement('script'), {
-                  src: '${esModuleShimUrl}',
-                  crossorigin: 'anonymous',
-                  async: true,
-                  onload() {
-                      if (!importShim.$proxy) {
-                          resolve(importShim);
-                      } else {
-                          reject(new Error('No globalThis.importShim found:' + esModuleShimUrl));
-                      }
-                  },
-                  onerror(error) {
-                      reject(error);
-                  },
-              }),
-          );
-      });
-      importShim.$proxy = true;
-      return promise.then((importShim) => importShim(...arguments));
-  };
+// script 的内容按原始文本解析，JSON 字符串中的尖括号不能提前结束标签。
+function scriptJson(value: unknown) {
+  return JSON.stringify(value).replaceAll('<', '\\u003c');
 }
 
-var modules = ['${entry}'];
-typeof importShim === 'function'
-  ? modules.forEach((moduleName) => importShim(moduleName))
-  : modules.forEach((moduleName) => import(moduleName));
- `);
-  $('body').after($script);
-  $('head').remove(`script[type='module']`);
-  return $.html();
+function injectShimsToHtml(html: string, esModuleShimUrl: string) {
+  const document = parse(html);
+  const pending = [...document.childNodes];
+  const entries: DefaultTreeAdapterTypes.Element[] = [];
+  let body: DefaultTreeAdapterTypes.Element | undefined;
+
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (!node || !defaultTreeAdapter.isElementNode(node)) continue;
+    pending.push(...node.childNodes);
+    if (node.namespaceURI !== htmlSpec.NS.HTML) continue;
+    if (node.tagName === 'body') body = node;
+    if (node.tagName !== 'script') continue;
+    const type = node.attrs.find((attr) => attr.name === 'type')?.value;
+    const src = node.attrs.find((attr) => attr.name === 'src')?.value;
+    if (type?.trim().toLowerCase() !== 'module' || !src?.trim()) continue;
+
+    node.attrs = node.attrs.filter(
+      ({ name }) => !['type', 'src', 'crossorigin'].includes(name),
+    );
+    node.childNodes = [];
+    defaultTreeAdapter.insertText(node, entryScript(src, esModuleShimUrl));
+    entries.push(node);
+  }
+
+  if (!body || entries.length === 0) return html;
+  // 栈按文档逆序遍历，恢复入口顺序后移至正文末尾，保留各自的 nonce 等属性。
+  for (const node of entries.toReversed()) {
+    defaultTreeAdapter.detachNode(node);
+    defaultTreeAdapter.appendChild(body, node);
+  }
+  return serialize(document);
+}
+
+function entryScript(entry: string, shimUrl: string) {
+  // 多个入口共享一次加载，避免重复安装或相互覆盖 importShim。
+  return `(() => {
+    const entry = ${scriptJson(entry)};
+    if (HTMLScriptElement.supports && HTMLScriptElement.supports('importmap')) {
+      import(entry);
+      return;
+    }
+    if (typeof self.importShim !== 'function') {
+      const script = document.createElement('script');
+      const ready = new Promise((resolve, reject) => {
+        script.onload = () => {
+          if (typeof self.importShim === 'function' && self.importShim !== proxy) {
+            resolve(self.importShim);
+          } else {
+            reject(new Error('No importShim found: ' + script.src));
+          }
+        };
+        script.onerror = reject;
+      });
+      const proxy = (...args) => ready.then(shim => shim(...args));
+      self.importShim = proxy;
+      script.src = ${scriptJson(shimUrl)};
+      script.crossOrigin = 'anonymous';
+      document.head.appendChild(script);
+    }
+    self.importShim(entry);
+  })();`;
 }
 
 export { viteImportMapPlugin };

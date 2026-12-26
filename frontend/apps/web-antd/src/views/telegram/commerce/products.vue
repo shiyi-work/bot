@@ -2,6 +2,7 @@
 import type { EntityOption } from '../use-entity-options';
 
 import type { CommerceProduct, ProductKind } from '#/api/commerce-products';
+import type { CommerceService } from '#/api/commerce-services';
 
 import {
   computed,
@@ -17,6 +18,7 @@ import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Empty,
   message,
   Modal,
@@ -41,11 +43,22 @@ import ManagementPage from '../components/management-page.vue';
 import { useLatestList } from '../use-latest-list';
 import CdkCodeList from './cdk-code-list.vue';
 import CdkIssueAction from './cdk-issue-action.vue';
+import ProductBatchPublish from './product-batch-publish.vue';
 import ProductBotSelect from './product-bot-select.vue';
 import ProductEditor from './product-editor.vue';
+import {
+  canPublishInBatch,
+  serviceBlocker,
+  useServiceAccess,
+} from './product-service-access';
+import ProductServices from './product-services.vue';
 
 const auth = useAuthStore();
 const allowed = computed(() => auth.can('commerce.products.manage'));
+const serviceAccess = useServiceAccess();
+const servicesOpen = shallowRef(false);
+const selected = shallowReactive(new Map<number, CommerceProduct>());
+const publication = shallowRef<CommerceProduct[]>();
 const bot = shallowRef<EntityOption>();
 const kind = shallowRef<ProductKind>();
 const status = shallowRef<'disabled' | 'enabled'>();
@@ -54,7 +67,10 @@ const appliedKeyword = shallowRef('');
 const filtered = computed(
   () => bot.value || kind.value || status.value || appliedKeyword.value,
 );
-const editor = shallowRef<{ target?: CommerceProduct }>();
+const editor = shallowRef<{
+  service?: CommerceService;
+  target?: CommerceProduct;
+}>();
 const cdkHistory = shallowRef<CommerceProduct>();
 const pending = shallowReactive(new Set<number>());
 const changeError = shallowRef('');
@@ -94,6 +110,43 @@ function refresh() {
   if (allowed.value) return load();
 }
 
+function selectForPublication(item: CommerceProduct) {
+  if (
+    !serviceAccess.value ||
+    loading.value ||
+    pending.has(item.id) ||
+    !items.value.includes(item)
+  )
+    return;
+  if (selected.delete(item.id)) return;
+  if (canPublishInBatch(item) && selected.size < 100)
+    selected.set(item.id, item);
+}
+
+function resetPublication() {
+  selected.clear();
+  publication.value = undefined;
+}
+
+function reloadProducts() {
+  resetPublication();
+  void refresh();
+}
+
+function addPackage(service: CommerceService) {
+  if (!serviceAccess.value) return;
+  servicesOpen.value = false;
+  editor.value = { service };
+}
+
+function editable(product: CommerceProduct) {
+  return (
+    !loading.value &&
+    !pending.has(product.id) &&
+    (!product.service || serviceAccess.value)
+  );
+}
+
 function search() {
   clear();
   pagination.page = 1;
@@ -116,6 +169,7 @@ function changePage(page: number, size: number) {
 }
 
 function saved(product: CommerceProduct) {
+  selected.delete(product.id);
   const created = !editor.value?.target;
   editor.value = undefined;
   if (created) pagination.page = 1;
@@ -130,12 +184,14 @@ async function toggle(
   if (
     !allowed.value ||
     inactive ||
-    loading.value ||
-    pending.has(product.id) ||
+    !editable(product) ||
+    (field === 'enabled' && !product.enabled && serviceBlocker(product)) ||
+    (field === 'cdk_enabled' && product.service_kind === 'external') ||
     !items.value.includes(product)
   )
     return;
   const owner = session;
+  selected.delete(product.id);
   const enabled = !product[field];
   pending.add(product.id);
   changeError.value = '';
@@ -171,12 +227,14 @@ function leave() {
   session++;
   pending.clear();
   editor.value = undefined;
+  servicesOpen.value = false;
+  resetPublication();
   cdkHistory.value = undefined;
   clear();
 }
 
 watch(
-  [() => auth.session?.user?.id, allowed],
+  [() => auth.session?.user?.id, allowed, serviceAccess],
   () => {
     leave();
     return reset();
@@ -204,7 +262,9 @@ onActivated(() => {
 <template>
   <ManagementPage title="商品管理">
     <template v-if="allowed" #description>
-      <p>订阅套餐按天计时。购买后立即开通，未到期续订会从原到期时间延长。</p>
+      <p>
+        同一服务可配置多档套餐。续订从原到期时间顺延，新的提醒额度在新时段生效。
+      </p>
     </template>
     <Alert
       v-if="!allowed"
@@ -255,10 +315,24 @@ onActivated(() => {
             @reset="reset"
             @search="search"
           >
+            <Button v-if="serviceAccess" @click="servicesOpen = true"
+              >订阅服务</Button
+            >
             <Button type="primary" @click="editor = {}">添加商品</Button>
           </ListSearchToolbar>
         </div>
       </template>
+      <div v-if="serviceAccess && selected.size" class="batch-bar">
+        <span>跨页已选 {{ selected.size }} 款套餐，最多 100 款</span>
+        <Button size="small" @click="resetPublication">清空选择</Button>
+        <Button
+          type="primary"
+          size="small"
+          :disabled="loading || !!failure || pending.size > 0"
+          @click="publication = [...selected.values()]"
+          >批量上架</Button
+        >
+      </div>
       <Alert
         v-if="changeError"
         class="mb-3"
@@ -290,7 +364,7 @@ onActivated(() => {
               <th scope="col">机器人</th>
               <th scope="col">类型与天数</th>
               <th scope="col">单价</th>
-              <th scope="col">库存</th>
+              <th scope="col">可售库存</th>
               <th scope="col">行号</th>
               <th scope="col">列号</th>
               <th scope="col">状态</th>
@@ -301,6 +375,17 @@ onActivated(() => {
           <tbody>
             <tr v-for="item in items" :key="item.id + '-' + item.version">
               <td class="product">
+                <Checkbox
+                  v-if="serviceAccess && canPublishInBatch(item)"
+                  :aria-label="`选中套餐 ${item.name} #${item.id}`"
+                  :checked="selected.has(item.id)"
+                  :disabled="
+                    !editable(item) ||
+                    (!selected.has(item.id) && selected.size >= 100)
+                  "
+                  class="mr-2"
+                  @change="selectForPublication(item)"
+                />
                 <strong>{{ item.name }}</strong>
                 <div
                   v-if="item.description"
@@ -315,15 +400,39 @@ onActivated(() => {
                   >订阅套餐 · {{ item.subscription_days }} 天</Tag
                 >
                 <span v-else>普通商品</span>
+                <div v-if="item.service" class="mt-1 text-xs">
+                  {{ item.service_name }}
+                  <span v-if="item.reminder_limit">
+                    · {{ item.reminder_limit }} 条</span
+                  >
+                  <div v-if="serviceBlocker(item)" class="text-destructive">
+                    {{ serviceBlocker(item) }}
+                  </div>
+                </div>
               </td>
               <td class="price">
                 <strong>{{ item.price }}</strong> {{ item.currency }}
               </td>
               <td class="stock">
-                <span class="mobile-label">库存 </span>
-                <span :class="{ 'text-destructive': item.stock === 0 }">{{
-                  item.stock ?? '不限'
-                }}</span>
+                <span class="mobile-label">可售库存 </span>
+                <span
+                  :class="{
+                    'text-destructive':
+                      item.stock === (item.reserved_stock ?? 0),
+                  }"
+                  >{{
+                    item.stock === null
+                      ? '不限'
+                      : item.stock - (item.reserved_stock ?? 0)
+                  }}</span
+                >
+                <div
+                  v-if="item.reserved_stock"
+                  class="text-muted-foreground text-xs"
+                >
+                  已预留 {{ item.reserved_stock }} / 实存
+                  {{ item.stock ?? '不限' }}
+                </div>
               </td>
               <td class="product-row">
                 <span class="mobile-label">行号 </span>
@@ -343,7 +452,9 @@ onActivated(() => {
                 <Switch
                   :aria-label="`商品码兑换 ${item.name}`"
                   :checked="item.cdk_enabled"
-                  :disabled="loading || pending.has(item.id)"
+                  :disabled="
+                    !editable(item) || item.service_kind === 'external'
+                  "
                   :loading="pending.has(item.id)"
                   @change="toggle(item, 'cdk_enabled')"
                 />
@@ -352,7 +463,7 @@ onActivated(() => {
                   :telegram-bot-id="item.telegram_bot_id"
                   :product="item"
                   :enabled="item.cdk_enabled"
-                  :disabled="loading || pending.has(item.id)"
+                  :disabled="!editable(item) || !!serviceBlocker(item)"
                 />
                 <Button
                   v-if="auth.can('commerce.orders.read')"
@@ -367,7 +478,7 @@ onActivated(() => {
                 <Button
                   type="link"
                   size="small"
-                  :disabled="loading || pending.has(item.id)"
+                  :disabled="!editable(item)"
                   @click="editor = { target: item }"
                   >编辑</Button
                 >
@@ -375,13 +486,18 @@ onActivated(() => {
                   :title="`确认${item.enabled ? '下架' : '上架'}「${item.name}」？`"
                   :ok-text="item.enabled ? '确认下架' : '确认上架'"
                   cancel-text="取消"
-                  :disabled="loading || pending.has(item.id)"
+                  :disabled="
+                    !editable(item) || (!item.enabled && !!serviceBlocker(item))
+                  "
                   @confirm="toggle(item, 'enabled')"
                 >
                   <Button
                     type="link"
                     size="small"
-                    :disabled="loading || pending.has(item.id)"
+                    :disabled="
+                      !editable(item) ||
+                      (!item.enabled && !!serviceBlocker(item))
+                    "
                     :loading="pending.has(item.id)"
                     >{{ item.enabled ? '下架' : '上架' }}</Button
                   >
@@ -402,13 +518,34 @@ onActivated(() => {
         />
       </Spin>
     </Card>
+    <ProductServices
+      v-if="serviceAccess && servicesOpen"
+      :initial-bot="bot"
+      @changed="reloadProducts"
+      @choose="addPackage"
+      @close="servicesOpen = false"
+    />
+    <ProductBatchPublish
+      v-if="serviceAccess && publication"
+      :products="publication"
+      @refresh="reloadProducts"
+      @cancel="publication = undefined"
+    />
     <ProductEditor
       v-if="allowed && editor"
       :target="editor.target"
-      :initial-bot="bot"
+      :initial-service="editor.service"
+      :initial-bot="
+        editor.service
+          ? {
+              value: editor.service.bot,
+              label: `${editor.service.bot_name} · #${editor.service.bot}`,
+            }
+          : bot
+      "
       @saved="saved"
       @close="editor = undefined"
-      @refresh="refresh"
+      @refresh="reloadProducts"
     />
     <Modal
       v-if="allowed && cdkHistory && auth.can('commerce.orders.read')"
@@ -431,6 +568,20 @@ onActivated(() => {
 </template>
 
 <style scoped>
+.batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.75rem;
+  margin-bottom: 0.5rem;
+  background: var(--bot-raised);
+  border: 1px solid var(--bot-border);
+  border-radius: 0.5rem;
+}
+.batch-bar > span {
+  margin-inline-end: auto;
+}
 .products {
   width: 100%;
   font-variant-numeric: tabular-nums;

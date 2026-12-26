@@ -167,3 +167,30 @@ it('查询失败可重试，无订单读取权时不显示订单操作', async (
   await vi.waitFor(() => expect(body()).toContain('月度套餐'));
   expect(body()).not.toContain('查看订单');
 });
+
+it('分开显示当前和下一档的时段与额度，不能把续订结果提前生效', async () => {
+  request.mockResolvedValueOnce(
+    page({
+      ...item,
+      service: 3,
+      service_name: '我的提醒',
+      service_kind: 'reminder',
+      current_starts_at: '2026-12-26T08:00:00Z',
+      current_expires_at: '2026-12-27T08:00:00Z',
+      current_product_name: '标准卡',
+      current_reminder_limit: 10,
+      next_starts_at: '2026-12-27T08:00:00Z',
+      next_expires_at: '2026-12-28T08:00:00Z',
+      next_product_name: '轻量卡',
+      next_reminder_limit: 5,
+      reminder_limit: 5,
+      product_name: '轻量卡',
+    }),
+  );
+  mount();
+  await vi.waitFor(() => expect(body()).toContain('我的提醒'));
+  expect(body()).toMatch(/当前\s*·\s*标准卡\s*·\s*10\s*条/u);
+  expect(body()).toMatch(/下一档\s*·\s*轻量卡\s*·\s*5\s*条/u);
+  expect(body()).toContain('2026-12-27 16:00:00');
+  expect(body()).toContain('2026-12-28 16:00:00');
+});

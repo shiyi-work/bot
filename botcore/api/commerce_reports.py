@@ -89,12 +89,13 @@ class CommercePaginator(Paginator):
         else:
             status_field, amount_field = "effective_status", "amount_sun"
             counted = (ShopRechargeRequest.Status.CREDITED,)
-        status_counts = dict.fromkeys(records.model.Status.values, 0)
+        # 没有外部订阅时保持旧商城汇总结构，仅在出现待核实或失败订单时增加对应计数。
+        status_counts = dict.fromkeys(counted if records.model is ShopOrder else records.model.Status.values, 0)
         amounts = dict.fromkeys(ShopCurrency.values, 0)
         groups = records.order_by().values(status_field, "currency").annotate(rows=Count("pk"))
         for group, subtotal in _amount_groups(groups, amount_field):
             status = group[status_field]
-            status_counts[status] += group["rows"]
+            status_counts[status] = status_counts.get(status, 0) + group["rows"]
             if status in counted:
                 amounts[group["currency"]] += subtotal
         return {

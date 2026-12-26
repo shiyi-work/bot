@@ -40,6 +40,8 @@ vi.mock('@vben/common-ui', () => ({
       '<section>{{ title || "无权访问" }} {{ description }}<slot name="action" /></section>',
   },
 }));
+// 真实布局只用消息组件提示退出失败，避免首次导航为此加载整个组件库。
+vi.mock('ant-design-vue', () => ({ message: { error: vi.fn() } }));
 vi.mock('#/layouts/auth.vue', () => ({ default: RouterView }));
 vi.mock('#/views/_core/authentication/login.vue', () => ({
   default: { render: () => '后台登录' },
@@ -49,6 +51,9 @@ vi.mock('#/views/telegram/tron-addresses/index.vue', () => ({
 }));
 vi.mock('#/views/telegram/bots/index.vue', () => ({
   default: { render: () => '机器人管理' },
+}));
+vi.mock('#/views/telegram/commerce/subscription-cases.vue', () => ({
+  default: { render: () => '订阅异常待办' },
 }));
 
 const session: BackofficeSession = {
@@ -403,4 +408,22 @@ it('总览已关闭仍优先落在可用的机器人管理页', async () => {
   );
   expect(router.currentRoute.value.name).toBe('TelegramBots');
   expect(host.textContent).toContain('机器人管理');
+});
+
+it('仅持有资金处理权限时默认进入待办，禁止跳转管理群和其他订单', async () => {
+  const { host, router } = await mountPage(
+    { ...session, capabilities: ['commerce.subscriptions.resolve'] },
+    '/admin/overview',
+  );
+  expect(router.currentRoute.value.name).toBe('SubscriptionCases');
+  expect(host.textContent).toContain('订阅异常待办');
+  for (const path of [
+    'subscription-notifications',
+    'orders',
+    'users',
+    'center',
+  ]) {
+    await router.push(`/admin/commerce/${path}`);
+    expect(router.currentRoute.value.name).toBe('BackofficeForbidden');
+  }
 });

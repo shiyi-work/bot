@@ -79,18 +79,22 @@ class WorkerLifecycleTests(TestCase):
     def test_shutdown_interrupts_wait_and_closes_thread_connections(self):
         active = Event()
         worker = RechargeWorker(Mock())
+        revision = generation("recharge")
         with (
             patch(f"{WORKER}.close_old_connections"),
             patch(f"{WORKER}.connections") as database,
+            # 子线程的独立连接不受主事务回滚保护，直接核对停止心跳和启动版本。
+            patch(f"{WORKER}.pulse") as heartbeat,
             patch.object(worker, "tick", side_effect=lambda *_: active.set()),
         ):
-            worker.start(Mock(), Mock(), revision=generation("recharge"))
+            worker.start(Mock(), Mock(), revision=revision)
             thread = worker.thread
             try:
                 self.assertTrue(active.wait(timeout=3))
             finally:
                 worker.close()
             self.assertFalse(thread.is_alive())
+            heartbeat.assert_called_once_with("recharge", state="stopped", generation=revision)
             database.close_all.assert_called_once()
 
     def _recharge_worker_case(self, *, check_path_error=False, attempts=0, next_attempt_at=None):

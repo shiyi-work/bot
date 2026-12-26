@@ -6,6 +6,7 @@ export const STAFF_ROLES = ['Bot 只读', 'Bot 运营', 'Bot 商城审核'] as c
 export type StaffRole = (typeof STAFF_ROLES)[number];
 
 export interface StaffMember {
+  can_resolve_subscriptions?: boolean;
   date_joined: string;
   email: string;
   first_name?: string;
@@ -19,6 +20,7 @@ export interface StaffMember {
 }
 
 export interface StaffPayload {
+  can_resolve_subscriptions?: boolean;
   email?: string;
   is_active?: boolean;
   name?: string;
@@ -27,22 +29,43 @@ export interface StaffPayload {
   username: string;
 }
 
-interface StaffListResponse extends DrfPaginatedResponse<StaffMember> {
+export interface StaffListMetadata {
+  can_manage_subscription_grants?: boolean;
   has_active_superuser?: boolean;
 }
 
 export function getStaffApi(params: PaginatedQuery) {
-  return requestBotApi<StaffListResponse>('/staff/', {
-    params,
-  });
+  return requestBotApi<DrfPaginatedResponse<StaffMember> & StaffListMetadata>(
+    '/staff/',
+    {
+      params,
+    },
+  );
 }
 
+const validationFields = [
+  'username',
+  'name',
+  'email',
+  'password',
+  'roles',
+  'can_resolve_subscriptions',
+] as const;
+
 export function createStaffApi(data: StaffPayload) {
-  return requestBotApi<StaffMember>('/staff/', { data, method: 'POST' });
+  return requestBotApi<StaffMember>(
+    '/staff/',
+    { data, method: 'POST' },
+    validationFields,
+  );
 }
 
 export function updateStaffApi(id: number, data: Partial<StaffPayload>) {
-  return requestBotApi<StaffMember>(`/staff/${id}/`, { data, method: 'PATCH' });
+  return requestBotApi<StaffMember>(
+    `/staff/${id}/`,
+    { data, method: 'PATCH' },
+    validationFields,
+  );
 }
 
 export function deactivateStaffApi(id: number) {

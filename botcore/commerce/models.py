@@ -76,6 +76,10 @@ class ShopProduct(models.Model):
     currency = models.CharField(max_length=4, choices=ShopCurrency.choices)
     price_sun = models.PositiveBigIntegerField()
     stock = models.PositiveIntegerField(null=True, blank=True)
+    service = models.ForeignKey(
+        "botcore.SubscriptionService", null=True, blank=True, on_delete=models.PROTECT, related_name="products",
+    )
+    reminder_limit = models.PositiveSmallIntegerField(default=0, db_default=0, validators=[MaxValueValidator(10000)])
     row = models.PositiveIntegerField(
         "行号", validators=[MinValueValidator(1), MaxValueValidator(MAX_PRODUCT_ROW)],
     )
@@ -140,7 +144,7 @@ class ShopProduct(models.Model):
         return [
             self.pk, self.bot_id, self.name, self.description, self.currency,
             self.price_sun, self.stock, self.enabled, self.subscription_days, self.cdk_enabled,
-            self.sort_order, self.row, self.position,
+            self.sort_order, self.row, self.position, self.service_id, self.reminder_limit,
         ]
 
     def validate_subscription_days_change(self, days: int) -> None:
@@ -157,6 +161,8 @@ class ShopOrder(models.Model):
         CDK = "cdk", "商品码"
 
     class Status(models.TextChoices):
+        PENDING = "pending", "开通核实中"
+        FAILED = "failed", "未开通已解冻"
         PAID = "paid", "待交付"
         DELIVERED = "delivered", "已交付"
 
@@ -182,11 +188,18 @@ class ShopOrder(models.Model):
     created_at = models.DateTimeField(default=timezone.now, editable=False)
     delivered_at = models.DateTimeField(null=True, blank=True)
     subscription_days = models.PositiveSmallIntegerField(default=0, db_default=0)
+    service = models.ForeignKey(
+        "botcore.SubscriptionService", null=True, blank=True, on_delete=models.PROTECT, related_name="orders",
+    )
+    reminder_limit = models.PositiveSmallIntegerField(default=0, db_default=0, validators=[MaxValueValidator(10000)])
     subscription_starts_at = models.DateTimeField(null=True, blank=True)
     subscription_expires_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-id"]
+        indexes = [
+            models.Index(fields=["account", "service", "subscription_starts_at"], name="shop_service_terms"),
+        ]
         constraints = [
             models.UniqueConstraint(fields=["account", "request_id"], name="unique_shop_order_request"),
             models.CheckConstraint(
@@ -197,12 +210,20 @@ class ShopOrder(models.Model):
                 name="valid_shop_order_amounts",
             ),
             models.CheckConstraint(
-                condition=Q(status="paid", delivered_at__isnull=True)
+                condition=Q(status__in=["paid", "pending", "failed"], delivered_at__isnull=True)
                 | Q(status="delivered", delivered_at__isnull=False),
                 name="valid_shop_order_delivery",
             ),
             models.CheckConstraint(
-                condition=Q(subscription_days=0, subscription_starts_at__isnull=True, subscription_expires_at__isnull=True)
+                condition=Q(
+                    service__isnull=True, subscription_days=0, status__in=["paid", "delivered"],
+                    subscription_starts_at__isnull=True, subscription_expires_at__isnull=True,
+                )
+                | Q(
+                    service__isnull=False, status__in=["pending", "failed"], payment_channel="balance",
+                    subscription_days__range=(1, MAX_SUBSCRIPTION_DAYS),
+                    subscription_starts_at__isnull=True, subscription_expires_at__isnull=True,
+                )
                 | Q(
                     subscription_days__range=(1, MAX_SUBSCRIPTION_DAYS), status="delivered",
                     subscription_starts_at__isnull=False, subscription_expires_at__isnull=False,
@@ -218,7 +239,11 @@ class ShopOrder(models.Model):
 
 
 class ShopSubscription(models.Model):
-    """同一账户、同一套餐连续生效的起止时间，历史分段保存在订单上。"""
+    """同一服务连续生效的起止时间。未关联服务的历史套餐仍按商品单独计期。"""
+
+    service = models.ForeignKey(
+        "botcore.SubscriptionService", null=True, blank=True, on_delete=models.PROTECT, related_name="subscriptions",
+    )
 
     account = models.ForeignKey(ShopAccount, on_delete=models.PROTECT, related_name="subscriptions")
     product = models.ForeignKey(ShopProduct, on_delete=models.PROTECT, related_name="subscriptions")
@@ -230,6 +255,7 @@ class ShopSubscription(models.Model):
         ordering = ["-expires_at", "-pk"]
         constraints = [
             models.UniqueConstraint(fields=["account", "product"], name="unique_shop_subscription"),
+            models.UniqueConstraint(fields=["account", "service"], name="unique_shop_service_subscription"),
             models.CheckConstraint(condition=Q(expires_at__gt=models.F("starts_at")), name="valid_shop_subscription"),
         ]
 

@@ -22,6 +22,9 @@ from botcore.bot.private_support import (
     parse_support_callback,
     support_callback_replies,
 )
+from botcore.bot.reminder_input import refresh_reminder_reply
+from botcore.bot.reminder_keys import ReminderCallback, parse_reminder_callback
+from botcore.bot.reminder_menu import reminder_callback_reply
 from botcore.bot.transport import TelegramReplyRejected, TelegramTransport, is_valid_update_id
 from botcore.bot.usdt_price import resolve_price_reply
 from botcore.bot.wallet_menu import refresh_recharge_reply
@@ -106,6 +109,9 @@ class Reply(TypedDict):
     edit_message_id: NotRequired[int]
     recharge_order_number: NotRequired[str]
     keyboard_parent_id: NotRequired[int]
+    reminder_controls: NotRequired[bool]
+    reminder_preview: NotRequired[str]
+    reminder_detail: NotRequired[list[int]]
 
 
 def _persist_user(
@@ -310,13 +316,22 @@ def _record_update(
 
 @transaction.atomic
 def _record_button_callback(
-    callback: ButtonCallback | SupportCallback | NoticeCallback, bot: TelegramBot, telegram_bot_id: int, update_id: int,
+    callback: ButtonCallback | SupportCallback | NoticeCallback | ReminderCallback,
+    bot: TelegramBot, telegram_bot_id: int, update_id: int,
 ) -> TelegramUpdateReceipt:
     # 模块操作和待发回复一并提交，发送失败时只重试回复。
+    if (
+        isinstance(callback, ButtonCallback) and callback.shop_action
+        and callback.shop_action.action == "commit" and connection.features.has_select_for_update
+    ):
+        # 订单也会锁机器人。写入带外键的回执前先取排他锁，避免两个买家同时升级共享锁。
+        TelegramBot.objects.select_for_update().only("pk").get(pk=bot.pk)
     receipt, created = _get_update_receipt(bot, telegram_bot_id, update_id)
     if created:
         if isinstance(callback, NoticeCallback):
             receipt.pending_replies = [notice_reply(callback, bot, telegram_bot_id)]
+        elif isinstance(callback, ReminderCallback):
+            receipt.pending_replies = [reminder_callback_reply(callback, bot, telegram_bot_id)]
         elif isinstance(callback, SupportCallback):
             receipt.pending_replies = support_callback_replies(callback, bot, telegram_bot_id)
         else:
@@ -408,6 +423,7 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
                 ):
                     raise TelegramReplyInProgress("报价发送租约已失效")
             reply = refresh_recharge_reply(reply, receipt.bot_id, receipt.telegram_bot_id)
+            reply = refresh_reminder_reply(reply, receipt.bot_id, receipt.telegram_bot_id)
             rejected_status = None
             try:
                 _send_reply(transport, reply)
@@ -450,7 +466,10 @@ def handle_update(
                 process_business_update(bot, telegram_bot_id, update)
         return UpdateResult()
 
-    callback = parse_button_callback(update) or parse_support_callback(update) or parse_notice_callback(update)
+    callback = (
+        parse_button_callback(update) or parse_support_callback(update)
+        or parse_notice_callback(update) or parse_reminder_callback(update)
+    )
     if callback is not None:
         update_id = update.get("update_id")
         if not is_valid_update_id(update_id):

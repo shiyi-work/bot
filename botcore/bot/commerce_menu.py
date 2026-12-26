@@ -17,9 +17,12 @@ from botcore.bot.commerce_navigation import (
     read_page, subscription_term, subscription_time,
 )
 from botcore.bot.order_menu import order_key, order_menu_reply
+from botcore.bot.subscription_display import (
+    active_plan_text, available_inventory, frozen_text, listed_products, schedule_hint,
+)
 from botcore.bot.transport import is_valid_update_id
 from botcore.bot.wallet_menu import recharge_list, wallet_key
-from botcore.commerce.models import ShopProduct, ShopSubscription
+from botcore.commerce.models import ShopOrder, ShopProduct, ShopSubscription
 from botcore.commerce.quotes import ShopQuote
 from botcore.commerce.services import (
     ShopError,
@@ -98,6 +101,7 @@ def _home(owner: ShopOwner, button: TelegramBotButton) -> Reply:
         f"商城\nUSDT 储值余额：{format_sun(summary.usdt_balance_sun)}\n"
         f"TRX 储值余额：{format_sun(summary.trx_balance_sun)}"
     )
+    text += frozen_text(summary)
     rows = render_submenu(button, {
         "products": _key(button.pk, "商品列表", "products", 1)["callback_data"],
         "orders": order_key(button)["callback_data"],
@@ -113,7 +117,7 @@ def _home(owner: ShopOwner, button: TelegramBotButton) -> Reply:
 
 
 def _products(owner: ShopOwner):
-    products = ShopProduct.objects.filter(bot_id=owner.bot_id, enabled=True)
+    products = listed_products(owner)
     if not module_enabled("subscriptions"):
         products = products.filter(subscription_days=0)
     return products.order_by("row", "position", "pk")
@@ -145,11 +149,13 @@ def _product_list(owner: ShopOwner, button_id: int, page: int) -> Reply:
     row_numbers, has_next = read_page(products.order_by("row").values_list("row", flat=True).distinct(), page)
     rows: dict[int, list[dict[str, str]]] = {}
     entries = []
-    for product in products.filter(row__in=row_numbers):
+    visible = list(products.filter(row__in=row_numbers))
+    available = available_inventory(visible)
+    for product in visible:
         name = product_label(product.name)
         rows.setdefault(product.row, []).append(_key(button_id, name[:48], "pick", product.pk))
         price = f"{format_sun(product.price_sun)} {product.currency}"
-        status = " · 已售罄" if product.stock == 0 else ""
+        status = " · 已售罄" if available[product.pk] == 0 else ""
         term = f" · 订阅 {product.subscription_days} 天" if product.subscription_days else ""
         entries.append((name, f"{term} · {price}{status}"))
     keyboard = list(rows.values()) + _page_rows(button_id, "products", page, has_next)
@@ -161,13 +167,17 @@ def _subscriptions(owner: ShopOwner, button_id: int, page: int) -> Reply:
     lines = [f"我的订阅 · 第 {page} 页"]
     rows = []
     now = timezone.now()
+    visible_ids = set(_products(owner).filter(
+        pk__in=[item.product_id for item in subscriptions],
+    ).values_list("pk", flat=True))
+    available = available_inventory([item.product for item in subscriptions])
     for subscription in subscriptions:
         product = subscription.product
         name = product_label(subscription.latest_order.product_name)
         status = "生效中" if subscription.expires_at > now else "已过期"
-        if not product.enabled or product.bot_id != owner.bot_id or not product.subscription_days:
+        if product.pk not in visible_ids or not product.subscription_days:
             status += " · 套餐已下架"
-        elif product.stock == 0:
+        elif available[product.pk] == 0:
             status += " · 已售罄"
         else:
             rows.append([_key(button_id, f"续订 · {name[:48]}", "renew", product.pk)])
@@ -175,6 +185,18 @@ def _subscriptions(owner: ShopOwner, button_id: int, page: int) -> Reply:
             f"{name} · {status}\n生效：{subscription_time(subscription.starts_at)}\n"
             f"到期：{subscription_time(subscription.expires_at)}"
         )
+        if subscription.service_id:
+            from botcore.bot.reminder_menu import reminder_key
+
+            # 最近购买的套餐可能尚未生效，列表标题使用服务名。
+            label = product_label(subscription.service.name)
+            detail = active_plan_text(subscription, now)
+            lines[-1] = (
+                f"{label} · {status}\n到期：{subscription_time(subscription.expires_at)}"
+                + (f"\n{detail}" if detail else "")
+            )
+            if subscription.service.kind == "reminder":
+                rows.append([reminder_key(subscription.account_id, subscription.service_id)])
     if not subscriptions:
         lines.append("这一页暂无订阅。")
     rows.extend(_page_rows(button_id, "subs", page, has_next))
@@ -203,14 +225,18 @@ def _pick_product(owner: ShopOwner, button_id: int, callback: ShopCallback) -> R
         return menu_reply(owner.telegram_user_id, "订阅套餐已下架，请重新选择商品。", [back])
     subscription = None
     if product.subscription_days:
-        subscription = list_subscriptions(owner).filter(product_id=product.pk).first()
+        scope = {"service_id": product.service_id} if product.service_id else {"product_id": product.pk}
+        subscription = list_subscriptions(owner).filter(**scope).first()
         if callback.action == "renew" and subscription is None:
             return menu_reply(owner.telegram_user_id, "未找到该订阅。", [back])
         back.append(_key(button_id, "我的订阅", "subs", 1))
-    stock = "不限" if product.stock is None else str(product.stock)
+    remaining = available_inventory([product])[product.pk]
+    stock = "不限" if remaining is None else str(remaining)
     price = f"{format_sun(product.price_sun)} {product.currency}"
     if quantity == 0:
         details = [product_label(product.name), f"单价：{price}", f"库存：{stock}"]
+        if product.reminder_limit:
+            details.append(f"私人定时提醒：同时启用上限 {product.reminder_limit} 条，续订不叠加额度。")
         if product.description:
             details.insert(1, product.description[:900])
         if product.subscription_days:
@@ -221,12 +247,12 @@ def _pick_product(owner: ShopOwner, button_id: int, callback: ShopCallback) -> R
         unit, action = ("份", "plan") if product.subscription_days else ("件", "quote")
         options = [
             _key(button_id, f"{option} {unit}", action, product.pk, option)
-            for option in QUANTITIES if product.stock is None or option <= product.stock
+            for option in QUANTITIES if remaining is None or option <= remaining
         ]
         if options:
             details.append("请选择购买数量。")
         return menu_reply(owner.telegram_user_id, "\n".join(details), [options, back] if options else [back])
-    if product.stock is not None and product.stock < quantity:
+    if remaining is not None and remaining < quantity:
         return menu_reply(owner.telegram_user_id, "商品库存不足。", [back])
 
     return _quote(owner, button_id, product, quantity, subscription, back)
@@ -246,6 +272,7 @@ def _quote(
     quote = ShopQuote.objects.create(
         button_id=button_id, telegram_bot_id=owner.telegram_bot_id, user=user, product=product,
         product_name=product.name, subscription_days=product.subscription_days,
+        service_id=product.service_id, reminder_limit=product.reminder_limit,
         quantity=quantity, currency=product.currency, price_sun=product.price_sun, expires_at=now + QUOTE_LIFETIME,
     )
     total = f"{format_sun(quote.price_sun * quote.quantity)} {quote.currency}"
@@ -258,7 +285,10 @@ def _quote(
         ])
     else:
         lines.append(f"数量：{quote.quantity}")
-    lines.extend([f"应扣储值余额：{total}", "报价保留 10 分钟。"])
+    if quote.service_id:
+        lines.append(schedule_hint(subscription, quote, now))
+    action_label = "应冻结储值余额" if quote.service_id and not quote.reminder_limit else "应扣储值余额"
+    lines.extend([f"{action_label}：{total}", "报价保留 10 分钟。"])
     confirm = "确认续订" if subscription else "确认下单"
     rows = [[_key(button_id, confirm, "commit", quote.pk.hex)], back]
     return menu_reply(owner.telegram_user_id, "\n".join(lines), rows)
@@ -281,6 +311,7 @@ def _confirm_order(owner: ShopOwner, button: TelegramBotButton, quote_id: UUID) 
             owner, product_id=quote.product_id, quantity=quote.quantity,
             expected_product_name=quote.product_name, expected_currency=quote.currency,
             expected_price_sun=quote.price_sun, expected_subscription_days=quote.subscription_days, request_id=quote.pk,
+            expected_service_id=quote.service_id, expected_reminder_limit=quote.reminder_limit,
         )
     except ShopError as exc:
         if exc.code == "insufficient_balance":
@@ -288,11 +319,16 @@ def _confirm_order(owner: ShopOwner, button: TelegramBotButton, quote_id: UUID) 
             return menu_reply(owner.telegram_user_id, str(exc), [*rows, back])
         return menu_reply(owner.telegram_user_id, str(exc), [back])
     heading = "订单已记账。"
-    if order.subscription_days:
+    amount_label = "实付"
+    if order.status == ShopOrder.Status.PENDING:
+        heading, amount_label = "正在核实开通，请勿重复下单。", "冻结"
+    elif order.status == ShopOrder.Status.FAILED:
+        heading, amount_label = "未开通，已解冻。", "已释放"
+    elif order.subscription_days:
         heading = "续订成功。" if order.subscription_starts_at > order.delivered_at else "订阅已开通。"
     text = (
         f"{heading}\n订单号：{order.public_id.hex}\n状态：{order.get_status_display()}\n\n"
-        f"{product_label(order.product_name)} × {order.quantity}\n实付：{format_sun(order.total_sun)} {order.currency}"
+        f"{product_label(order.product_name)} × {order.quantity}\n{amount_label}：{format_sun(order.total_sun)} {order.currency}"
     )
     if order.subscription_days:
         text += f"\n\n{order_subscription_text(order)}"

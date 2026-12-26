@@ -8,7 +8,7 @@ import type {
 
 import { requestBotApi } from './bot-api-error';
 
-export type OrderStatus = 'delivered' | 'paid';
+export type OrderStatus = 'delivered' | 'failed' | 'paid' | 'pending';
 
 export interface CommerceOrder extends Partial<OrderHandlingState> {
   bot: number;
@@ -16,16 +16,21 @@ export interface CommerceOrder extends Partial<OrderHandlingState> {
   created_at: string;
   currency: CommerceCurrency;
   delivered_at: null | string;
+  // 结算或解冻后仍返回原预留金额，不能据此判断当前是否冻结。
+  hold_amount?: null | string;
+  hold_status?: 'manual' | 'pending' | 'released' | 'settled' | null;
   ledger?: CommerceLedgerEntry | null;
   // 旧服务仅支持余额支付，未返回此字段。
   payment_channel?: 'balance' | 'cdk';
   product_name: string;
   public_id: string;
   quantity: number;
+  reminder_limit?: number;
+  service?: number;
   status: OrderStatus;
   subscription_days?: number;
-  subscription_expires_at?: string;
-  subscription_starts_at?: string;
+  subscription_expires_at?: null | string;
+  subscription_starts_at?: null | string;
   telegram_bot_id: string;
   telegram_user_id: string;
   total: string;

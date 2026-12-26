@@ -9,10 +9,29 @@ from rest_framework.views import APIView
 
 from botcore.api.configuration_json import SwitchParser
 from botcore.api.operator_access import can_manage_network
+from botcore.db_retry import retry_sqlite_write
 from botcore.modules import (
     ACCOUNT_LOGIN_MODULE, MODULES, ModuleNotSwitchable, module_states, set_module, set_module_for_operator,
 )
 from botcore.network_control import NetworkConflict, change_network
+
+
+@retry_sqlite_write
+@transaction.atomic
+def _save_and_snapshot(key, user, data):
+    """锁竞争后整笔重试，重新校验员工权限和版本，回执只反映本次事务。"""
+    if key == ACCOUNT_LOGIN_MODULE:
+        # 兼容账号页旧地址，网络权限、版本及审计共用同一写入路径。
+        change_network(key, operator_id=user.pk, **data)
+        saved = True
+    elif user.is_authenticated:
+        saved = set_module_for_operator(key, operator_id=user.pk, **data)
+    else:
+        # 已通过本机直连开发权限与 CSRF 校验，无正式账号可关联。
+        saved = set_module(key, **data)
+    if not saved:
+        raise NetworkConflict
+    return module_states()
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -44,20 +63,7 @@ class ModuleDetail(APIView):
         ):
             raise ValidationError({"detail": "请提供模块开关和当前版本。"})
         try:
-            # 写入与回读使用同一事务，避免回执代表其他管理员紧接着提交的版本。
-            with transaction.atomic():
-                if key == ACCOUNT_LOGIN_MODULE:
-                    # 兼容账号页旧地址，网络权限、版本及审计共用同一写入路径。
-                    change_network(key, operator_id=request.user.pk, **data)
-                    saved = True
-                elif request.user.is_authenticated:
-                    saved = set_module_for_operator(key, operator_id=request.user.pk, **data)
-                else:
-                    # 已通过本机直连开发权限与 CSRF 校验，无正式账号可关联。
-                    saved = set_module(key, **data)
-                if not saved:
-                    raise NetworkConflict
-                result = module_states()
+            result = _save_and_snapshot(key, request.user, data)
         except NetworkConflict:
             return Response({"detail": "开关已被修改，请刷新后重试。", "code": "module_conflict"}, status=409)
         except ModuleNotSwitchable:

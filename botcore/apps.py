@@ -5,7 +5,7 @@ from django.db.models.signals import post_migrate
 
 
 def create_backoffice_groups(sender, *, using, apps=django_apps, **kwargs):
-    from botcore.api.operator_access import BACKOFFICE_ROLE_PERMISSIONS
+    from botcore.api.operator_access import BACKOFFICE_GROUP_PERMISSIONS
 
     try:
         group = apps.get_model("auth", "Group")
@@ -19,7 +19,7 @@ def create_backoffice_groups(sender, *, using, apps=django_apps, **kwargs):
     groups = group.objects.using(using)
     with transaction.atomic(using=using):
         group_type, _ = content_type.objects.using(using).get_or_create(app_label="auth", model="group")
-        for name, codename in BACKOFFICE_ROLE_PERMISSIONS.items():
+        for name, codename in BACKOFFICE_GROUP_PERMISSIONS.items():
             marker, _ = permission.objects.using(using).get_or_create(
                 content_type=group_type, codename=codename, defaults={"name": f"Bot 角色标记 · {name}"},
             )

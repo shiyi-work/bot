@@ -20,6 +20,7 @@ import { useLatestList } from '../use-latest-list';
 import {
   formatCommerceTime,
   handlingLabel,
+  orderStatus,
   paymentLabel,
 } from './commerce-display';
 import OrderDetail from './order-detail.vue';
@@ -133,12 +134,13 @@ onActivated(() => {
             交易待处理
             {{
               (summary?.shop?.status_counts.paid ?? 0) +
+              (summary?.shop?.status_counts.pending ?? 0) +
               (summary?.recharge?.status_counts.pending ?? 0)
             }}
           </span>
         </div>
         <div v-if="summary?.shop">
-          <span>商城订单金额（含商品码）</span>
+          <span>已成交商城订单金额（含商品码）</span>
           <strong>{{ summary.shop.amounts.USDT }} USDT</strong>
           <strong>{{ summary.shop.amounts.TRX }} TRX</strong>
         </div>
@@ -184,7 +186,7 @@ onActivated(() => {
             <span class="value">
               <strong>{{ amount(row) }}</strong>
               <span v-if="row.kind === 'shop'" class="meta">
-                {{ paymentLabel(row.payment_channel) }}
+                {{ paymentLabel(row) }}
               </span>
               <time class="meta" :datetime="row.created_at">{{
                 formatCommerceTime(row.created_at, 'YYYY-MM-DD HH:mm:ss')
@@ -193,19 +195,19 @@ onActivated(() => {
             <span class="status grid justify-items-end gap-1">
               <Tag
                 :color="
-                  ['paid', 'pending'].includes(row.status)
-                    ? 'processing'
-                    : ['delivered', 'credited'].includes(row.status)
-                      ? 'success'
-                      : 'default'
+                  row.kind === 'shop'
+                    ? orderStatus(row.status).color
+                    : row.status === 'pending'
+                      ? 'processing'
+                      : row.status === 'credited'
+                        ? 'success'
+                        : 'default'
                 "
               >
                 {{
                   row.kind === 'recharge'
                     ? row.display_status
-                    : row.status === 'paid'
-                      ? '待交付'
-                      : '已交付'
+                    : orderStatus(row.status).label
                 }}
               </Tag>
               <span v-if="row.handling_status" class="meta whitespace-nowrap">

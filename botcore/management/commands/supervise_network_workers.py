@@ -12,8 +12,9 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, close_old_connections, connections
 
 from botcore import local_process_lock
-from botcore.bot.private_lanes import active_lanes
+from botcore.bot.private_lanes import SUBSCRIPTION_LANES, active_lanes
 from botcore.bot.private_support_delivery import cleanup_expired_reply_links, cleanup_expired_support_tasks
+from botcore.bot.reminder_input import purge_reminder_drafts
 from botcore.modules import disabled_modules
 from botcore.network import network_snapshot
 from botcore.network_health import freeze_source_enabled, prepare_worker_start, pulse
@@ -21,6 +22,7 @@ from botcore.network_worker_group import NetworkWorkerGroup, worker_groups_suppo
 from botcore.private_notices.delivery import prune_deliveries
 from botcore.runtime_logging import RuntimeWarningLimiter, write_runtime_event
 from botcore.services.bark_personal import prune_personal_notices
+from botcore.subscriptions.holds import expire_due
 from botcore.tron.freeze_config import pending_url
 
 
@@ -33,6 +35,7 @@ LOCAL_LAUNCHER_COMMANDS = {
     "deliver_private_notices", "deliver_bark_notifications",
 }
 CHILD_LANES = {
+    "process_private_messages": tuple(SUBSCRIPTION_LANES),
     "scan_tron_blocks": ("recharge",),
     "monitor_freeze_sources": ("freeze_pending", "freeze_sentinel"),
     "deliver_bark_notifications": ("bark_listener", "bark_monitor"),
@@ -40,7 +43,8 @@ CHILD_LANES = {
 LOCAL_CLEANUPS = {
     "deliver_bark_notifications": (prune_personal_notices,),
     "deliver_private_notices": (prune_deliveries,),
-    "process_private_messages": (cleanup_expired_reply_links, cleanup_expired_support_tasks),
+    # 关网时只推进 SQL 到期状态和清理草稿，不调用外部适配器或投递通知。
+    "process_private_messages": (cleanup_expired_reply_links, cleanup_expired_support_tasks, purge_reminder_drafts, expire_due),
 }
 
 

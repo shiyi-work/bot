@@ -79,10 +79,10 @@ class WorkerPlanTests(TestCase):
         NetworkSwitch.objects.create(key="telegram", enabled=True)
         self.assertTrue(set_module("broadcasts", enabled=False, version=0))
         self.assertEqual(supervisor.worker_commands(), TELEGRAM)
-        for key in ("support", "price_888", "tron"):
+        for key in ("support", "price_888", "tron", "subscriptions"):
             self.assertTrue(set_module(key, enabled=False, version=0))
         self.assertEqual(supervisor.worker_commands(), {"run_bot"})
-        for key in ("support", "price_888", "broadcasts", "tron"):
+        for key in ("support", "price_888", "broadcasts", "tron", "subscriptions"):
             with self.subTest(reopened=key):
                 self.assertTrue(set_module(key, enabled=True, version=1))
                 expected = TELEGRAM if key == "tron" else {"run_bot", "process_private_messages"}
@@ -566,7 +566,7 @@ class NetworkProcessTests(SimpleTestCase):
         self.switch_modules(["tron"], False)
         self.wait_for(lambda: counts("stopped")["deliver_tron_notifications"] == 1)
         self.assertEqual(sum(counts("stopped").values()), 1)
-        self.switch_modules(["support", "price_888", "broadcasts"], False)
+        self.switch_modules(["support", "price_888", "broadcasts", "subscriptions"], False)
         self.wait_for(lambda: counts("stopped")["process_private_messages"] == 1)
         self.assertEqual(counts("stopped")["run_bot"], 0)
         self.switch_modules(["support"], True)

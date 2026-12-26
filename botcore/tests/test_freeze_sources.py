@@ -1043,6 +1043,8 @@ class SourceTests(TestCase):
             patch("botcore.local_process_lock.fcntl", None),
             patch.object(FreezeSource, "poll", poll),
             patch("botcore.management.commands.monitor_freeze_sources.threading", real_threading),
+            # 子线程的 MySQL 连接不受 TestCase 主事务回滚保护，直接核对心跳调用。
+            patch("botcore.management.commands.monitor_freeze_sources.pulse") as pulse,
             patch.object(stop, "wait", stop_after_pass),
         ):
             log = StringIO()
@@ -1050,6 +1052,8 @@ class SourceTests(TestCase):
         self.assertEqual(calls, {PENDING, SENTINEL_WARNING})
         self.assertCountEqual(delays, [1, 2])
         self.assertIn("45", log.getvalue())
+        for worker in ("freeze_pending", "freeze_sentinel", "monitor_freeze_sources"):
+            pulse.assert_any_call(worker, state="stopped")
 
     def test_exact_fifteen_second_flood_wait_keeps_rate_limited_reason(self):
         self.assertEqual(_failure_reason(SentinelUnavailable(15, rate_limited=True)), "rate_limited")

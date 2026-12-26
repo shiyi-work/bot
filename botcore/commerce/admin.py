@@ -52,7 +52,7 @@ class ProductAdminForm(forms.ModelForm):
 
     class Meta:
         model = ShopProduct
-        exclude = ("sort_order",)
+        exclude = ("sort_order", "service", "reminder_limit")
         help_texts = {
             "price_sun": "按最小单位填写。1 TRX 或 1 USDT 对应 1,000,000 个最小单位。",
             "stock": "填写当前库存数量，留空表示不限。",
@@ -67,6 +67,8 @@ class ProductAdminForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         product = self.instance
+        if product.service_id:
+            return
         self.fields["subscription_days"].required = False
         self.fields["row"].required = False
         self.fields["position"].required = False
@@ -115,6 +117,18 @@ class ShopProductAdmin(ShopAdmin):
     def get_readonly_fields(self, request, obj=None):
         return ("bot",) if obj is not None else ()
 
+    def get_fields(self, request, obj=None):
+        if obj is not None and obj.service_id:
+            return (
+                "bot", "service", "name", "description", "currency", "price_sun", "stock",
+                "subscription_days", "reminder_limit", "cdk_enabled", "enabled",
+            )
+        return super().get_fields(request, obj)
+
+    def has_change_permission(self, request, obj=None):
+        # 服务套餐必须经商品接口核对身份、订阅额度及预留库存，旧表单只供查阅。
+        return (obj is None or obj.service_id is None) and super().has_change_permission(request, obj)
+
     def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
         if request.method != "POST" or not self.has_change_permission(request):
             return super().changeform_view(request, object_id, form_url, extra_context)
@@ -162,6 +176,9 @@ class ShopOrderAdmin(ShopReadOnlyAdmin):
     @admin.action(description="将所选已支付订单标记为已交付", permissions=["deliver"])
     def mark_delivered(self, request, queryset):
         for order in queryset:
+            if order.service_id or order.status != ShopOrder.Status.PAID:
+                self.message_user(request, f"订单 {order.public_id} 不属于待交付的普通商品。", messages.WARNING)
+                continue
             try:
                 mark_order_delivered(bot_id=order.account.bot_id, public_id=order.public_id)
             except ShopError as exc:

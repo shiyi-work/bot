@@ -3,16 +3,13 @@
 import hashlib
 import re
 import secrets
-import sqlite3
-import time
 from dataclasses import dataclass
 from datetime import datetime
-from functools import wraps
 from uuid import UUID, uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
-from django.db import OperationalError, connection, transaction
+from django.db import transaction
 from django.utils import timezone
 
 from botcore.bot.transport import is_valid_update_id
@@ -22,6 +19,7 @@ from botcore.commerce.models import (
 from botcore.commerce.services import (
     MAX_AMOUNT_SUN, ShopError, ShopOwner, credit_balance, get_shop_account, record_product_order,
 )
+from botcore.db_retry import retry_sqlite_write
 from botcore.models import TelegramBot
 from botcore.modules import module_enabled
 from botcore.tron.persistence import reserve_sqlite_write
@@ -29,26 +27,6 @@ from botcore.tron.persistence import reserve_sqlite_write
 
 MAX_CDK_COUNT = 500
 CODE_PATTERN = re.compile(r"BOT-[0-9A-F]{48}", re.IGNORECASE | re.ASCII)
-
-
-def _retry_sqlite_write(operation):
-    """SQLite 竞争只在整笔事务已回滚后短暂重试，轮询已有回执事务时由轮询器重放。"""
-    @wraps(operation)
-    def wrapped(*args, **kwargs):
-        if connection.vendor != "sqlite" or connection.in_atomic_block:
-            return operation(*args, **kwargs)
-        deadline = time.monotonic() + 0.5
-        for delay in (0.01, 0.02, 0.04, 0.08, 0.16, 0):
-            try:
-                return operation(*args, **kwargs)
-            except OperationalError as error:
-                code = getattr(error.__cause__, "sqlite_errorcode", 0)
-                if not isinstance(code, int) or (code & 0xFF) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                    raise
-                if not delay or time.monotonic() + delay > deadline:
-                    raise
-                time.sleep(delay)
-    return wrapped
 
 
 class CdkError(ValueError):
@@ -130,7 +108,7 @@ def _issue_batch(
     return IssuedCdk(batch, codes)
 
 
-@_retry_sqlite_write
+@retry_sqlite_write
 @transaction.atomic
 def issue_product_codes(
     *, bot_id: int, product_id: int, count: int, request_id: UUID,
@@ -143,6 +121,10 @@ def issue_product_codes(
     product = ShopProduct.objects.select_for_update().filter(pk=product_id, bot_id=bot_id).first()
     if product is None:
         raise CdkError("target", "未找到指定机器人或商品。")
+    if product.service_id and (
+        product.service.kind != "reminder" or product.service.telegram_bot_id != bot.telegram_id
+    ):
+        raise CdkError("disabled", "此服务不支持商品码兑换。")
     if not product.cdk_enabled:
         raise CdkError("disabled", "该商品尚未开启商品码兑换。")
     if product.subscription_days and not module_enabled("subscriptions"):
@@ -150,7 +132,7 @@ def issue_product_codes(
     return _issue_batch(bot, ShopCdkBatch.Kind.PRODUCT, count, request_id, expires_at, operator_id, product=product)
 
 
-@_retry_sqlite_write
+@retry_sqlite_write
 @transaction.atomic
 def issue_recharge_codes(
     *, bot_id: int, currency: str, amount_sun: int, count: int, request_id: UUID,
@@ -170,7 +152,7 @@ def issue_recharge_codes(
     )
 
 
-@_retry_sqlite_write
+@retry_sqlite_write
 @transaction.atomic
 def set_recharge_cdk_enabled(
     *, bot_id: int, enabled: bool, operator_id: int | None, local_access: bool,
@@ -209,7 +191,7 @@ def _product_order(batch: ShopCdkBatch, account: ShopAccount) -> ShopOrder:
     )
 
 
-@_retry_sqlite_write
+@retry_sqlite_write
 @transaction.atomic
 def redeem_code(owner: ShopOwner, raw_code: str, *, return_created: bool = False):
     """核销与撤销互斥，同一身份重发时返回原结果，失败则整笔回滚。"""
@@ -258,7 +240,7 @@ def redeem_code(owner: ShopOwner, raw_code: str, *, return_created: bool = False
     return (redemption, True) if return_created else redemption
 
 
-@_retry_sqlite_write
+@retry_sqlite_write
 @transaction.atomic
 def revoke_code(
     *, bot_id: int, code_id: UUID, operator_id: int | None, local_access: bool,

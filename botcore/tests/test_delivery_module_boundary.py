@@ -40,7 +40,7 @@ class DeliveryBoundaryTests(TestCase):
         self.assertFalse(NetworkHeartbeat.objects.exists())
 
     def test_shared_queue_keeps_only_eligible_lanes_and_exits_after_last_one_closes(self):
-        for key in ("support", "broadcasts", "price_888"):
+        for key in ("support", "broadcasts", "price_888", "subscriptions"):
             ModuleSwitch.objects.create(key=key, enabled=False)
         with patch.object(private, "_delivery", side_effect=lambda name: Mock(return_value={})) as factory:
             call_command(private.WORKER, "--once", stdout=StringIO(), stderr=StringIO())
@@ -55,18 +55,23 @@ class DeliveryBoundaryTests(TestCase):
     def test_active_private_batch_does_not_survive_own_parent_or_network_disable_and_reopen(self):
         command = private.Command(stdout=StringIO(), stderr=StringIO())
         for lane, key in (("relay", "support"), ("recharge", "commerce"), ("lookup", "telegram"),
-                          ("broadcast", "broadcasts"), ("price_888", "price_888"), ("lookup", "network")):
+                          ("broadcast", "broadcasts"), ("price_888", "price_888"), ("lookup", "network"),
+                          ("reminder", "subscriptions"), ("subscription_external", "commerce"),
+                          ("subscription_group", "network")):
             with self.subTest(lane=lane, key=key), module_snapshot():
                 def deliver(*, stopping):
                     self.assertFalse(stopping())
                     if key == "network":
                         switch = NetworkSwitch.objects.filter(pk="telegram")
-                        switch.update(enabled=False, version=2)
-                        switch.update(enabled=True, version=3)
+                        version = switch.get().version
+                        switch.update(enabled=False, version=version + 1)
+                        switch.update(enabled=True, version=version + 2)
                     else:
-                        self.assertTrue(set_module(key, enabled=False, version=0))
+                        # 多条队列共用同一模块，按本轮实际版本执行快速开关。
+                        version = ModuleSwitch.objects.filter(pk=key).values_list("version", flat=True).first() or 0
+                        self.assertTrue(set_module(key, enabled=False, version=version))
                         self.assertTrue(stopping())
-                        self.assertTrue(set_module(key, enabled=True, version=1))
+                        self.assertTrue(set_module(key, enabled=True, version=version + 1))
                     self.assertTrue(stopping())
                     return {}
 

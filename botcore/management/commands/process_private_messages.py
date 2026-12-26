@@ -14,13 +14,14 @@ from django.db import DatabaseError, close_old_connections, connection, connecti
 from botcore import local_process_lock, network_health
 from botcore.bot.broadcast_delivery import deliver_broadcast_batch
 from botcore.bot.price_888_delivery import deliver_price_888_batch
-from botcore.bot.private_lanes import LANES, active_lanes
+from botcore.bot.private_lanes import LANES, SUBSCRIPTION_LANES, active_lanes
 from botcore.bot.private_support_delivery import (
     PrivateSupportDelivery,
     cleanup_expired_reply_links,
     cleanup_expired_support_tasks,
 )
 from botcore.bot.recharge_delivery import deliver_recharge_batch
+from botcore.bot.reminder_input import purge_reminder_drafts
 from botcore.modules import module_enabled, module_revision, module_states
 from botcore.network import network_enabled, network_enabled_strict
 from botcore.runtime_logging import (
@@ -30,10 +31,12 @@ from botcore.runtime_logging import (
     format_runtime_event,
     write_runtime_event,
 )
+from botcore.subscriptions import external, group_notices, holds, reminder_delivery
 
 LOG_COMPONENT = "botcore.telegram"
 WORKER = "process_private_messages"
 POLL_INTERVAL = 2
+REMINDER_INTERVAL = 1
 CLEANUP_INTERVAL = 60
 
 
@@ -57,6 +60,12 @@ def _require_network() -> None:
 
 
 def _delivery(lane: str) -> Callable[..., dict[str, int]]:
+    if lane == "reminder":
+        return reminder_delivery.deliver_reminder_batch
+    if lane == "subscription_external":
+        return external.process_external_batch
+    if lane == "subscription_group":
+        return group_notices.deliver_group_batch
     if lane == "broadcast":
         return deliver_broadcast_batch
     if lane == "price_888":
@@ -67,19 +76,19 @@ def _delivery(lane: str) -> Callable[..., dict[str, int]]:
 
 
 class Command(BaseCommand):
-    help = "处理 Telegram 群发、私聊客服、TRON 查询、商城充值到账与 +888 地板价提醒（默认禁用网络）。"
+    help = "处理 Telegram 私聊、群发、查询、商城到账、价格提醒及订阅提醒、核验与管理群通知（默认禁用网络）。"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.output_lock = threading.Lock()
         self.heartbeat_lock = threading.Lock()
 
-    def _pulse(self, stop: threading.Event, **kwargs) -> bool:
+    def _pulse(self, stop: threading.Event, *, worker: str = WORKER, **kwargs) -> bool:
         """串行写入 worker 心跳，停机后拒绝新的运行态写入。"""
         with self.heartbeat_lock:
             if stop.is_set() and kwargs.get("state", "running") not in {"stopped", "error"}:
                 return False
-            network_health.pulse(WORKER, **kwargs)
+            network_health.pulse(worker, **kwargs)
             return True
 
     def add_arguments(self, parser: ArgumentParser) -> None:
@@ -122,12 +131,7 @@ class Command(BaseCommand):
                     return
                 self._event("INFO", "support.worker_started", "Telegram 私聊任务进程已启动。")
                 if once:
-                    for lane in lanes:
-                        if stop.is_set():
-                            break
-                        self._tick(
-                            None, lane, stop, show_empty=True, once=True, cleanup=lane == "relay",
-                        )
+                    self._once(lanes, stop)
                 else:
                     self._supervise(stop, verbosity >= 2, initial=lanes)
         except CommandError:
@@ -144,11 +148,36 @@ class Command(BaseCommand):
                 signal.signal(signum, handler)
             self._event("INFO", "support.worker_stopped", "Telegram 私聊任务进程已停止。")
 
+    def _once(self, lanes: tuple[str, ...], stop: threading.Event) -> None:
+        # 单次执行沿用调用方的数据库连接。提醒先于可能耗时的其他批次，不沿用上次执行的时间窗。
+        failed = []
+        for lane in sorted(lanes, key=lambda key: key != "reminder"):
+            if stop.is_set():
+                break
+            if lane == "reminder":
+                reminder_delivery.reset_reminder_scheduler()
+            try:
+                self._tick(None, lane, stop, show_empty=True, once=True, cleanup=lane == "relay")
+            except Exception as error:
+                if lane not in SUBSCRIPTION_LANES:
+                    raise
+                failed.append(SUBSCRIPTION_LANES[lane])
+                self._event("ERROR", "subscription.batch_failed", "订阅任务处理失败。",
+                            lane=lane, error_type=type(error).__name__)
+            finally:
+                if lane == "reminder":
+                    reminder_delivery.reset_reminder_scheduler()
+        if not stop.is_set():
+            purge_reminder_drafts()
+        if failed:
+            raise CommandError("订阅任务处理失败：" + "、".join(failed))
+
     def _supervise(self, stop: threading.Event, show_empty: bool, *, initial: tuple[str, ...] | None = None) -> None:
         errors: SimpleQueue[str] = SimpleQueue()
         workers: dict[str, threading.Thread] = {}
         warnings = RuntimeWarningLimiter()
         next_cleanup_at = 0.0
+        next_subscription_cleanup = 0.0
         lanes: tuple[str, ...] | None = _current_lanes() if initial is None else initial
         try:
             while not stop.is_set():
@@ -180,6 +209,15 @@ class Command(BaseCommand):
                     if "relay" not in workers and not stop.is_set() and monotonic() >= next_cleanup_at:
                         _cleanup()
                         next_cleanup_at = monotonic() + CLEANUP_INTERVAL
+                    # 订阅暂停或外部适配器迟滞时，草稿保留期与冻结期限仍按原时间推进。
+                    if not stop.is_set() and monotonic() >= next_subscription_cleanup:
+                        next_subscription_cleanup = monotonic() + CLEANUP_INTERVAL
+                        for cleanup in (purge_reminder_drafts, holds.expire_due):
+                            try:
+                                cleanup()
+                            except Exception as error:
+                                self._event("WARNING", "subscription.cleanup_failed", "订阅到期清理暂时失败。",
+                                            error_type=type(error).__name__, retry_in_s=CLEANUP_INTERVAL)
                 except DatabaseError as error:
                     if warnings.permits("supervisor", type(error).__name__):
                         self._event(
@@ -214,15 +252,30 @@ class Command(BaseCommand):
     ) -> None:
         warnings = RuntimeWarningLimiter()
         try:
+            if lane == "reminder":
+                reminder_delivery.reset_reminder_scheduler()
             next_cleanup_at = 0.0
             while not stop.is_set():
+                started = monotonic()
                 cleanup = lane == "relay" and monotonic() >= next_cleanup_at
                 try:
                     if not self._tick(None, lane, stop, show_empty=show_empty, cleanup=cleanup):
                         return
                     if cleanup:
                         next_cleanup_at = monotonic() + CLEANUP_INTERVAL
-                except DatabaseError as error:
+                except Exception as error:
+                    if lane in SUBSCRIPTION_LANES:
+                        if lane == "reminder":
+                            reminder_delivery.reset_reminder_scheduler()
+                        reason = "database_error" if isinstance(error, DatabaseError) else "worker_error"
+                        self._pulse(stop, worker=lane, state="error", reason=reason)
+                        if warnings.permits(lane, type(error).__name__):
+                            self._event("WARNING", "subscription.batch_retry", "订阅任务异常，稍后独立重试。",
+                                        lane=lane, error_type=type(error).__name__, retry_in_s=POLL_INTERVAL)
+                        stop.wait(POLL_INTERVAL)
+                        continue
+                    if not isinstance(error, DatabaseError):
+                        raise
                     if lane == "broadcast":
                         self._pulse(stop, state="error", reason="database_error")
                     error_type = type(error).__name__
@@ -231,11 +284,16 @@ class Command(BaseCommand):
                             "WARNING", "support.database_retry", "Telegram 私聊任务数据库暂不可用，将重试。",
                             lane=lane, error_type=error_type, retry_in_s=POLL_INTERVAL,
                         )
-                stop.wait(POLL_INTERVAL)
+                # 按开始时刻间隔一秒；批次过慢时只处理当前时刻，不连续追跑缺失轮次。
+                stop.wait(max(0, REMINDER_INTERVAL - (monotonic() - started)) if lane == "reminder" else POLL_INTERVAL)
         except Exception as error:
             errors.put(type(error).__name__)
             stop.set()
         finally:
+            if lane == "reminder":
+                reminder_delivery.reset_reminder_scheduler()
+            if lane in SUBSCRIPTION_LANES:
+                self._pulse(stop, worker=lane, state="stopped")
             connections.close_all()
 
     def _tick(
@@ -255,6 +313,9 @@ class Command(BaseCommand):
             lanes = _current_lanes()
             if "broadcast" in lanes or lanes[:1] != (lane,):
                 revision = None
+        beats = {WORKER: revision} if revision is not None else {}
+        if not once and lane in SUBSCRIPTION_LANES:
+            beats[lane] = network_health.generation(lane)
         network_version = network_health.request_generation("telegram")
         module_version = module_revision("telegram", *LANES[lane])
         last_progress = started
@@ -276,8 +337,9 @@ class Command(BaseCommand):
                 pause_reason = "starting"
                 return True
             # 多个接收方顺序投递可能超过心跳有效期。仅在实际任务取得进展时续报。
-            if revision is not None and monotonic() - last_progress >= 20:
-                self._pulse(stop, generation=revision)
+            if beats and monotonic() - last_progress >= 20:
+                for worker, version in beats.items():
+                    self._pulse(stop, worker=worker, generation=version)
                 last_progress = monotonic()
             return False
 
@@ -287,15 +349,20 @@ class Command(BaseCommand):
             pause_reason = "module_disabled"
         delivery_started = not pause_reason and not stop.is_set()
         counts = (delivery or _delivery(lane))(stopping=stopping) if delivery_started else {}
-        if revision is not None and not stop.is_set():
+        if beats and not stop.is_set():
+            # 许可在批次内恢复时，仍需下一轮真实执行后才能报告就绪。
+            waiting = ""
             if not network_enabled("telegram"):
-                self._pulse(stop, state="waiting", reason="network_disabled", generation=revision)
+                waiting = "network_disabled"
             elif not module_enabled("telegram", *LANES[lane]):
-                self._pulse(stop, state="waiting", reason="module_disabled", generation=revision)
+                waiting = "module_disabled"
             elif not delivery_started or pause_reason:
-                self._pulse(stop, state="waiting", reason="starting", generation=revision)
-            else:
-                self._pulse(stop, generation=revision)
+                waiting = "starting"
+            for worker, version in beats.items():
+                if waiting:
+                    self._pulse(stop, worker=worker, state="waiting", reason=waiting, generation=version)
+                else:
+                    self._pulse(stop, worker=worker, generation=version)
         # 关闭客服或机器人只暂停投递，回复映射及终态任务仍沿用原保留期限。
         if cleanup and not stop.is_set():
             counts.update(_cleanup())

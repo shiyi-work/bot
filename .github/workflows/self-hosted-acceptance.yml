@@ -79,6 +79,8 @@ jobs:
         run: >-
           pnpm exec vitest run apps/web-antd/src/views/telegram
           apps/web-antd/src/api/bot-api-error.test.ts
+          apps/web-antd/src/router/guard.test.ts
+          internal/vite-config/src/plugins/importmap.test.ts
           packages/@core/ui-kit/form-ui/__tests__
 
       - name: Build Vben

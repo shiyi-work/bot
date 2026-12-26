@@ -199,24 +199,51 @@ it('订单用户余额保留完整精度，区分零和未知，权限撤销后�
   );
   api.getTelegramUsersApi.mockResolvedValue(
     page<TelegramUser>([
-      { ...user, trx_balance: '0.000001', usdt_balance: '9007199254.740993' },
-      { ...user, id: 2, telegram_id: 43, trx_balance: '0', usdt_balance: '0' },
+      {
+        ...user,
+        trx_available: '0',
+        trx_balance: '0.000001',
+        trx_frozen: '0.000001',
+        usdt_available: '9007199254.740992',
+        usdt_balance: '9007199254.740993',
+        usdt_frozen: '0.000001',
+      },
+      {
+        ...user,
+        id: 2,
+        telegram_id: 43,
+        trx_available: '0',
+        trx_balance: '0',
+        trx_frozen: '0',
+        usdt_available: '0',
+        usdt_balance: '0',
+        usdt_frozen: '0',
+      },
     ]),
   );
   const { host, router, unmount } = await mountDirectory(
     '/admin/commerce/users',
   );
   try {
+    const balances = () =>
+      Array.from(host.querySelectorAll('td .tabular-nums'), (cell) =>
+        Array.from(cell.children, (line) => line.textContent?.trim()),
+      );
     await vi.waitFor(() =>
-      expect(tableCells(host)).toContain('9007199254.740993'),
+      expect(balances()).toEqual([
+        ['账面 0.000001', '冻结 0.000001', '可用 0'],
+        ['账面 9007199254.740993', '冻结 0.000001', '可用 9007199254.740992'],
+        ['账面 0', '冻结 0', '可用 0'],
+        ['账面 0', '冻结 0', '可用 0'],
+      ]),
     );
     expect(host.textContent).toContain('TRX 余额');
     expect(host.textContent).toContain('USDT 余额');
-    expect(tableCells(host)).toContain('0.000001');
-    expect(tableCells(host).filter((text) => text === '0')).toHaveLength(2);
     allowed.value = false;
     await vi.waitFor(() => expect(host.textContent).not.toContain('余额'));
     expect(host.textContent).not.toContain('9007199254.740993');
+    expect(host.textContent).not.toContain('9007199254.740992');
+    expect(balances()).toEqual([]);
     expect(host.textContent).not.toContain('0.000001');
 
     api.getTelegramUsersApi.mockResolvedValue(
@@ -237,6 +264,7 @@ it('订单用户余额保留完整精度，区分零和未知，权限撤销后�
       expect(tableCells(host).filter((text) => text === '—')).toHaveLength(2),
     );
     expect(tableCells(host)).not.toContain('0');
+    expect(balances()).toEqual([]);
     expect(host.querySelector<HTMLButtonElement>('td button')?.disabled).toBe(
       true,
     );

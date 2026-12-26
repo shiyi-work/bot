@@ -1,11 +1,11 @@
 [project]
 name = "telegram-tron-bot-template"
-version = "2.7.7"
+version = "2.7.8"
 description = "Django API template for a Telegram bot and TRON address monitoring"
 requires-python = ">=3.11"
 dependencies = [
     "cryptography>=50.0.0,<51",
-    "django>=5.2,<5.3",
+    "django>=5.2.20,<5.3",
     "djangorestframework>=3.18.2,<3.19",
     "django-filter>=25.1,<26",
     "python-dotenv>=1.1,<2",
@@ -21,6 +21,7 @@ mysql = [
 
 [tool.uv]
 package = false
+constraint-dependencies = ["sqlparse>=0.6.1"]
 
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "config.settings"

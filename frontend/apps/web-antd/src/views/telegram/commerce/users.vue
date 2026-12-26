@@ -109,7 +109,7 @@ watch([viewer, () => route.fullPath], close, { flush: 'sync' });
     title="订单用户"
     :description="
       viewer
-        ? '按机器人查看用户余额。每次调整都会生成调账单和余额流水，并记录操作员与原因。'
+        ? '按机器人查看账面余额、冻结金额和可用余额。调整账面余额时不能动用冻结款，每次调整都会记录操作员与原因。'
         : undefined
     "
   >
@@ -139,7 +139,26 @@ watch([viewer, () => route.fullPath], close, { flush: 'sync' });
           column.key === 'trx_balance' || column.key === 'usdt_balance'
         "
       >
-        <span class="tabular-nums">{{ record[column.key] ?? '—' }}</span>
+        <div v-if="record[column.key] != null" class="break-all tabular-nums">
+          <div>账面 {{ record[column.key] }}</div>
+          <div class="text-muted-foreground text-xs">
+            冻结
+            {{
+              (column.key === 'trx_balance'
+                ? record.trx_frozen
+                : record.usdt_frozen) ?? '—'
+            }}
+          </div>
+          <div class="font-medium">
+            可用
+            {{
+              (column.key === 'trx_balance'
+                ? record.trx_available
+                : record.usdt_available) ?? '—'
+            }}
+          </div>
+        </div>
+        <span v-else>—</span>
       </template>
       <template v-else-if="column.key === 'status'">
         <Tag v-if="record.is_bot" color="blue">Bot</Tag>

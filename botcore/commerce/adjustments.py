@@ -17,9 +17,14 @@ class AdjustmentConflict(ValueError):
     """用户、钱包快照或请求编号已经发生变化。"""
 
 
-def wallet_version(owner: ShopOwner, trx: int, usdt: int, latest_entry: int | None) -> str:
+def wallet_version(
+    owner: ShopOwner, trx: int, usdt: int, latest_entry: int | None, trx_frozen: int = 0, usdt_frozen: int = 0,
+) -> str:
     # 余额先扣后补可能回到原值，仍需最新流水编号才能拒绝旧页面上的确认。
     state = (owner.bot_id, owner.telegram_bot_id, owner.telegram_user_id, trx, usdt, latest_entry or 0)
+    # 冻结与释放不会更改账面额和消费流水，但调账确认里的可用额会变化。
+    if trx_frozen or usdt_frozen:
+        state += (trx_frozen, usdt_frozen)
     return sha256(":".join(map(str, state)).encode("ascii")).hexdigest()
 
 
@@ -73,7 +78,15 @@ def adjust_balance(
 
     field = BALANCE_FIELDS[currency]
     latest = account.ledger_entries.order_by("-pk").values_list("pk", flat=True).first()
-    current_version = wallet_version(owner, account.trx_balance_sun, account.usdt_balance_sun, latest)
+    from botcore.subscriptions.holds import frozen_amounts
+
+    holds = frozen_amounts([account.pk])
+    if target_balance < holds.get((account.pk, currency), 0):
+        raise AdjustmentConflict("调整后的余额不能低于本币种的冻结金额。")
+    current_version = wallet_version(
+        owner, account.trx_balance_sun, account.usdt_balance_sun, latest,
+        holds.get((account.pk, "TRX"), 0), holds.get((account.pk, "USDT"), 0),
+    )
     if getattr(account, field) != expected_balance or balance_version != current_version:
         raise AdjustmentConflict("余额或流水已变化，请刷新后重新核对。")
 

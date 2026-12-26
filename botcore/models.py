@@ -15,6 +15,12 @@ from botcore.commerce.recharge_notifications import ShopRechargeNotification
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.crypto import decrypt_text, encrypt_text
 from botcore.db_fields import ExactCharField, restrict_button_parent
+from botcore.subscriptions.models import ProductPublication, SubscriptionService
+from botcore.subscriptions.draft_models import ReminderDraft
+from botcore.subscriptions.external_models import SubscriptionOperation
+from botcore.subscriptions.group_models import SubscriptionGroup, SubscriptionGroupDigest, SubscriptionGroupNotice
+from botcore.subscriptions.hold_models import SubscriptionHold, SubscriptionHoldEvent
+from botcore.subscriptions.reminder_models import ReminderDelivery, ReminderPlan, ReminderSelection
 
 
 DEFAULT_WELCOME_MESSAGE = "欢迎 {first_name} 加入 {group_title}！"

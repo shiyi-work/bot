@@ -37,9 +37,13 @@ export interface TelegramUser extends TelegramDirectoryEntry {
   message_count: number;
   telegram_bot_id?: null | string;
   telegram_id: number | string;
+  trx_available?: null | string;
   trx_balance?: null | string;
+  trx_frozen?: null | string;
   username: string;
+  usdt_available?: null | string;
   usdt_balance?: null | string;
+  usdt_frozen?: null | string;
 }
 
 type NotificationSwitches = Record<

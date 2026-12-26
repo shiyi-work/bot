@@ -1,16 +1,21 @@
 """验证模块管理入口、并发更新和运行时依赖关系。"""
 
 import os
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest import skipUnless
 from unittest.mock import patch
 
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth import get_user_model
-from django.db import DatabaseError
-from django.test import TestCase, override_settings
+from django.db import DatabaseError, connection, connections
+from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
 from botcore.models import ModuleSwitch, NetworkSwitch, OperationLogSettings
 from botcore.modules import MODULES, disabled_modules, module_enabled, module_snapshot
+from botcore.tests.test_reply_sqlite_locks import sqlite_error
 
 
 @override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=True)
@@ -203,3 +208,73 @@ class ModuleManagementTests(TestCase):
         self.assertFalse(module_enabled("commerce"))
         self.assertFalse(module_enabled("products"))
         self.assertFalse(module_enabled("unknown"))
+
+
+@override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=True)
+class ModuleConcurrencyTests(TransactionTestCase):
+    @skipUnless(connection.vendor == "sqlite", "仅 SQLite 在锁竞争后重试事务。")
+    def test_retry_rechecks_role_after_rolling_back_change_and_audit(self):
+        admin = get_user_model().objects.create_superuser("module-manager")
+        client = APIClient()
+        client.force_login(admin)
+
+        def revoke(_delay):
+            self.assertFalse(connection.in_atomic_block)
+            self.assertFalse(ModuleSwitch.objects.exists())
+            self.assertFalse(LogEntry.objects.exists())
+            get_user_model().objects.filter(pk=admin.pk).update(is_superuser=False)
+
+        # 首次写入及审计已完成，回读时遇锁；等待期间管理员被撤权。
+        with (
+            patch("botcore.api.modules.module_states", side_effect=sqlite_error(sqlite3.SQLITE_LOCKED_SHAREDCACHE)),
+            patch("botcore.db_retry.time.sleep", side_effect=revoke) as wait,
+        ):
+            response = client.patch("/api/modules/dashboard/", {"enabled": False, "version": 0}, format="json")
+        wait.assert_called_once()
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(ModuleSwitch.objects.exists())
+        self.assertFalse(LogEntry.objects.exists())
+
+    def test_opposite_choices_from_same_version_commit_one_change_and_audit(self):
+        clients = [APIClient(enforce_csrf_checks=True) for _ in range(2)]
+        admins = [get_user_model().objects.create_superuser(f"module-manager-{i}") for i in range(2)]
+        for client, admin in zip(clients, admins):
+            client.force_login(admin)
+
+        def dashboard(response):
+            return next(row for row in response.json()["modules"] if row["key"] == "dashboard")
+
+        # 首次保存和已有版本更新分别覆盖 INSERT 与条件 UPDATE。
+        for version in (0, 1):
+            with self.subTest(version=version):
+                barrier = Barrier(2, timeout=15)
+
+                def write(index):
+                    try:
+                        client = clients[index]
+                        token = client.get("/api/backoffice/session/").json()["csrf_token"]
+                        current = dashboard(client.get("/api/modules/"))
+                        self.assertEqual(current["version"], version)
+                        barrier.wait()
+                        return client.patch(
+                            "/api/modules/dashboard/", {"enabled": bool(index), "version": current["version"]},
+                            format="json", HTTP_X_CSRFTOKEN=token,
+                        )
+                    finally:
+                        connections.close_all()
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    responses = list(pool.map(write, range(2)))
+                statuses = [response.status_code for response in responses]
+                self.assertCountEqual(statuses, [200, 409])
+                winner = statuses.index(200)
+                self.assertEqual(responses[1 - winner].json()["code"], "module_conflict")
+                row = dashboard(responses[winner])
+                self.assertEqual((row["enabled"], row["version"]), (bool(winner), version + 1))
+                for client in clients:
+                    self.assertEqual(dashboard(client.get("/api/modules/")), row)
+                entries = LogEntry.objects.filter(object_id="dashboard")
+                self.assertEqual(entries.count(), version + 1)
+                audit = entries.latest("pk")
+                self.assertEqual(audit.user_id, admins[winner].pk)
+                self.assertIn(f"版本 {version} → {version + 1}", audit.change_message)

@@ -8,7 +8,7 @@ from django.db import DatabaseError, transaction
 from django.db.models import Case, F, When
 from django.utils import timezone
 
-from botcore.bot.private_lanes import LANES
+from botcore.bot.private_lanes import LANES, SUBSCRIPTION_LANES
 from botcore.models import BotSettings, ModuleSwitch, NetworkHeartbeat, NetworkOption
 from botcore.network import NETWORKS, lock_network, network_enabled, network_snapshot
 from botcore.tron.redis_store import TronRedisUnavailable
@@ -21,6 +21,7 @@ WORKERS = {
     "supervisor": ("任务监督", ()),
     "run_bot": ("机器人轮询", ("telegram",)),
     "process_private_messages": ("单发、群发和私聊任务", ("telegram",)),
+    **{lane: (label, ("telegram",)) for lane, label in SUBSCRIPTION_LANES.items()},
     "deliver_tron_notifications": ("Telegram 链上提醒", ("telegram",)),
     "scan_tron_blocks": ("TRON 扫块", ("tron",)),
     "recharge": ("链上充值核验", ("tron",)),
@@ -42,6 +43,7 @@ OPTION_KEYS = {
 REQUIRED_MODULES = {
     "run_bot": ("telegram",),
     "process_private_messages": ("telegram",),
+    **{lane: ("telegram", "commerce", *LANES[lane]) for lane in SUBSCRIPTION_LANES},
     "deliver_tron_notifications": ("telegram", "tron"),
     "deliver_private_notices": ("private_notices",),
     "deliver_bark_notifications": ("bark",),

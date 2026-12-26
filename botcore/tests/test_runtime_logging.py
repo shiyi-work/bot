@@ -144,7 +144,8 @@ class PrivateSupportWorkerLockTests(DjangoTestCase):
         lock.assert_not_called()
         supervise.assert_called_once()
         self.assertEqual([call.args[1] for call in tick.call_args_list], [
-            "relay", "lookup", "recharge", "price_888", "broadcast",
+            "reminder", "relay", "lookup", "recharge", "price_888", "broadcast",
+            "subscription_external", "subscription_group",
         ])
 
 

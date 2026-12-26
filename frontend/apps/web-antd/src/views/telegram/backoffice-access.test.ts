@@ -280,6 +280,34 @@ it('会话登录仅接收后台路由返回路径', () => {
   expect(loginDestination('/auth/login')).toBe('/admin/overview');
 });
 
+it('资金处理只授予订阅异常待办，管理群需要超管且均遵守父级和订阅模块', () => {
+  const router = createRouter({ history: createMemoryHistory(), routes });
+  const resolve = 'commerce.subscriptions.resolve';
+  const cases = '/admin/commerce/subscription-cases';
+  const group = '/admin/commerce/subscription-notifications';
+  const visible = (permissions: string[], disabled: string[] = []) =>
+    createAccessMenus(accessRoutes, router, permissions, disabled)
+      .flatMap((item) => item.children ?? [])
+      .map((item) => item.path);
+  expect(visible([resolve])).toEqual([cases]);
+  expect(visible(['commerce.orders', resolve])).toEqual(
+    expect.arrayContaining([group, cases]),
+  );
+  for (const rights of [
+    ['commerce.orders'],
+    ['commerce.review'],
+    ['bots.operate', 'commerce.subscriptions.read'],
+  ]) {
+    expect(visible(rights)).not.toContain(group);
+    expect(visible(rights)).not.toContain(cases);
+  }
+  for (const key of ['subscriptions', 'commerce']) {
+    const menus = visible(['commerce.orders', resolve], [key]);
+    expect(menus).not.toContain(cases);
+    expect(menus).not.toContain(group);
+  }
+});
+
 it('商品管理与商品订阅各自按授权显示，商城审核权限不自动扩大', () => {
   const router = createRouter({ history: createMemoryHistory(), routes });
   const children = (capabilities: string[]) =>

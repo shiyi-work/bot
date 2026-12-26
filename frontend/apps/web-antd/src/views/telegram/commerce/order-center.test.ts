@@ -201,6 +201,51 @@ it('统一查单只请求一页，卡片按下单时间穿插标注两类订单�
   ]);
 });
 
+it('交易待处理同时统计待交付、开通核实中和待到账，未开通与冻结订单不计销售额', async () => {
+  const manual = {
+    ...shopRow,
+    public_id: 'aaaaaaaa-1111-4111-8111-000000000002',
+    status: 'pending',
+    hold_status: 'manual',
+    hold_amount: '12',
+    total: '12',
+  };
+  const failed = {
+    ...shopRow,
+    public_id: 'aaaaaaaa-1111-4111-8111-000000000003',
+    status: 'failed',
+    hold_status: 'released',
+    hold_amount: '13',
+    total: '13',
+  };
+  request.mockResolvedValueOnce({
+    data: {
+      ...mixedPage,
+      count: 4,
+      results: [manual, failed, shopRow, rechargeRow],
+      summary: {
+        ...summary,
+        shop: {
+          ...summary.shop,
+          status_counts: { paid: 1, pending: 1, failed: 1 },
+        },
+      },
+    },
+  });
+  mountPage();
+  await vi.waitFor(() => expect(rows()).toHaveLength(4));
+  const totals = panel()?.querySelector('header')?.textContent;
+  expect(totals).toMatch(/交易待处理\s*3/);
+  expect(totals).toContain(shop.total);
+  expect(totals).not.toMatch(/12 USDT|13 USDT/);
+  expect(rows()[0]?.textContent).toContain('余额冻结 · 待人工核实');
+  expect(rows()[0]?.textContent).toContain('开通核实中');
+  expect(rows()[1]?.textContent).toContain('未开通');
+  expect(rows()[1]?.textContent).toContain('已解冻 · 未扣余额');
+  expect(rows()[3]?.textContent).toContain('待到账');
+  expect(panel()?.textContent).not.toContain('已交付');
+});
+
 it('订单中心区分商品码与充值，不把商品价值误标为实付', async () => {
   const redeemed = { ...shop, payment_channel: 'cdk' } as const;
   request

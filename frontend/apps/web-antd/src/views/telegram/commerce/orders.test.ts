@@ -86,6 +86,133 @@ afterEach(() => {
   request.mockReset();
 });
 
+it('开通核实中可筛选，转人工后刷新冻结状态，不显示已付或重复交付', async () => {
+  const pending: CommerceOrder = {
+    ...order,
+    service: 12,
+    subscription_days: 1,
+    subscription_starts_at: null,
+    subscription_expires_at: null,
+    hold_status: 'pending',
+    hold_amount: order.total,
+    status: 'pending',
+    ledger: null,
+  };
+  const manual: CommerceOrder = { ...pending, hold_status: 'manual' };
+  const filtered = {
+    ...page(pending).data,
+    summary: {
+      amounts: { TRX: '0', USDT: '0' },
+      status_counts: { pending: 1 },
+    },
+  };
+  request
+    .mockResolvedValueOnce(page(order))
+    .mockResolvedValueOnce({ data: filtered })
+    .mockResolvedValueOnce({ data: pending })
+    .mockResolvedValueOnce({ data: manual })
+    .mockResolvedValueOnce(page(manual));
+  mountPage();
+  await choose('订单状态', '开通核实中');
+  await vi.waitFor(() =>
+    expect(document.querySelector('tbody')?.textContent).toContain(
+      '自动核实中',
+    ),
+  );
+  expect(request.mock.lastCall?.[0].params.status).toBe('pending');
+  const totals = document.querySelector(
+    '[aria-label="筛选结果汇总"]',
+  )?.textContent;
+  expect(totals).toMatch(/开通核实中\s*1/);
+  expect(totals).toMatch(/未开通\s*0/);
+  expect(totals).not.toContain(order.total);
+  await click('详情');
+  const dialog = () => document.querySelector('[role="dialog"]')?.textContent;
+  await vi.waitFor(() => expect(dialog()).toContain('当前冻结金额'));
+  expect(dialog()).toContain(`${order.total} USDT`);
+  expect(dialog()).toContain('待确认开通时间');
+  expect(dialog()).not.toMatch(/实付|已交付|未找到匹配的流水|Invalid Date/);
+  expect(button('标记交付')).toBeUndefined();
+  await click('刷新订单');
+  await vi.waitFor(() => expect(dialog()).toContain('待人工核实'));
+  await vi.waitFor(() =>
+    expect(document.querySelector('tbody')?.textContent).toContain(
+      '待人工核实',
+    ),
+  );
+  expect(button('标记交付')).toBeUndefined();
+  expect(
+    request.mock.calls.every(([cfg]) => !cfg.method || cfg.method === 'GET'),
+  ).toBe(true);
+});
+
+it('未开通的订单仅显示原冻结金额，解冻不等同于扣款或交付', async () => {
+  const failed: CommerceOrder = {
+    ...order,
+    status: 'failed',
+    hold_status: 'released',
+    hold_amount: order.total,
+    service: 14,
+    subscription_days: 1,
+    ledger: null,
+  };
+  request
+    .mockResolvedValueOnce(page(failed))
+    .mockResolvedValueOnce({ data: failed });
+  mountPage();
+  await click('详情');
+  const dialog = () => document.querySelector('[role="dialog"]')?.textContent;
+  await vi.waitFor(() => expect(dialog()).toContain('已解冻'));
+  expect(dialog()).toContain('原冻结金额');
+  expect(dialog()).toContain('未开通');
+  expect(dialog()).not.toMatch(/实付|已交付|当前冻结金额|未找到匹配的流水/);
+  expect(button('标记交付')).toBeUndefined();
+});
+
+it('已交付提醒套餐展示本次订阅额度和有效期，已结算外部订单展示原冻结金额及扣款流水', async () => {
+  const reminder: CommerceOrder = {
+    ...delivered,
+    service: 11,
+    reminder_limit: 5,
+    subscription_days: 1,
+    subscription_starts_at: '2026-12-13T11:30:00+08:00',
+    subscription_expires_at: '2026-12-15T11:30:00+08:00',
+  };
+  const settled: CommerceOrder = {
+    ...reminder,
+    public_id: '22222222-2222-4333-8444-555555555555',
+    service: 13,
+    reminder_limit: 0,
+    hold_amount: order.total,
+    hold_status: 'settled',
+    ledger: {
+      amount: `-${order.total}`,
+      currency: order.currency,
+      created_at: order.created_at,
+    },
+  };
+  request
+    .mockResolvedValueOnce(page(reminder))
+    .mockResolvedValueOnce({ data: reminder })
+    .mockResolvedValueOnce(page(settled))
+    .mockResolvedValueOnce({ data: settled });
+  mountPage();
+  await click('详情');
+  const dialog = () => document.querySelector('[role="dialog"]')?.textContent;
+  await vi.waitFor(() => expect(dialog()).toContain('最多启用 5 条提醒'));
+  expect(dialog()).toContain('2026-12-15 11:30:00');
+  await click('关闭');
+  await choose('订单状态', '已交付');
+  await vi.waitFor(() =>
+    expect(document.querySelector('tbody')?.textContent).toContain('已结算'),
+  );
+  await click('详情');
+  await vi.waitFor(() => expect(dialog()).toContain('原冻结金额'));
+  expect(dialog()).toContain('实付金额');
+  expect(dialog()).toContain(`-${order.total} USDT`);
+  expect(dialog()).not.toContain('条提醒');
+});
+
 it('商城列表在保存后更新人工进度，交易状态仍为待交付', async () => {
   capabilities.value = ['commerce.orders.read', 'commerce.orders.handle'];
   const initial = {
@@ -384,7 +511,9 @@ it('商品码订单展示商品价值和兑换渠道，交付后仍不提示缺�
     .mockResolvedValueOnce(page(finished));
   mountPage();
   await vi.waitFor(() =>
-    expect(document.querySelector('tbody')?.textContent).toContain('商品码兑换'),
+    expect(document.querySelector('tbody')?.textContent).toContain(
+      '商品码兑换',
+    ),
   );
   expect(document.querySelector('tbody')?.textContent).toContain('未扣余额');
   const summary = document.querySelector('[aria-label="筛选结果汇总"]');

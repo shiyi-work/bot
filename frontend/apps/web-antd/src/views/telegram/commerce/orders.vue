@@ -25,6 +25,8 @@ import CommerceDateFilter from './commerce-date-filter.vue';
 import {
   formatCommerceTime,
   handlingLabel,
+  orderStatus,
+  orderStatuses,
   paymentLabel,
 } from './commerce-display';
 import CommerceSummary from './commerce-summary.vue';
@@ -40,10 +42,6 @@ const appliedKeyword = shallowRef('');
 const status = shallowRef<OrderStatus>();
 const currency = shallowRef<CommerceCurrency>();
 const dates = shallowRef<CommerceDates>({});
-const statuses = [
-  { label: '待交付', value: 'paid' },
-  { label: '已交付', value: 'delivered' },
-] satisfies { label: string; value: OrderStatus }[];
 const target = shallowRef<CommerceOrder>();
 const {
   hasMore,
@@ -104,7 +102,7 @@ const columns: TableColumnsType<CommerceOrder> = [
   { key: 'bot', title: '机器人', width: 152 },
   { dataIndex: 'telegram_user_id', title: '用户 ID', width: 184 },
   { align: 'right', key: 'total', title: '订单金额', width: 155 },
-  { key: 'status', title: '交易状态', width: 96 },
+  { key: 'status', title: '交易状态', width: 126 },
   { key: 'handling_status', title: '人工处理', width: 104 },
   { key: 'created_at', title: '下单时间', width: 124 },
   { fixed: 'right', key: 'action', title: '操作', width: 82 },
@@ -210,7 +208,7 @@ onDeactivated(() => {
               allow-clear
               aria-label="订单状态"
               class="w-32"
-              :options="statuses"
+              :options="orderStatuses"
               placeholder="全部状态"
               @change="search"
             />
@@ -228,8 +226,8 @@ onDeactivated(() => {
       </template>
       <CommerceSummary
         v-if="summary"
-        amount-label="订单金额（含商品码）"
-        :statuses="statuses"
+        amount-label="已成交订单金额（含商品码）"
+        :statuses="orderStatuses"
         :summary="summary"
         :total="pagination.total"
       />
@@ -269,7 +267,7 @@ onDeactivated(() => {
           total: pagination.total,
         }"
         row-key="public_id"
-        :scroll="{ x: 1094 }"
+        :scroll="{ x: 1124 }"
         @change="changePage"
       >
         <template #bodyCell="{ column, record }">
@@ -294,12 +292,13 @@ onDeactivated(() => {
             <span class="break-all tabular-nums">{{ record.total }}</span>
             {{ record.currency }}
             <div class="text-muted-foreground text-xs">
-              {{ paymentLabel(record.payment_channel) }}
+              {{ paymentLabel(record as CommerceOrder) }}
             </div>
           </template>
           <template v-else-if="column.key === 'status'">
-            <Tag v-if="record.status === 'paid'" color="processing">待交付</Tag>
-            <Tag v-else color="success">已交付</Tag>
+            <Tag :color="orderStatus(record.status).color">
+              {{ orderStatus(record.status).label }}
+            </Tag>
           </template>
           <template v-else-if="column.key === 'handling_status'">
             {{ handlingLabel(record.handling_status) }}
