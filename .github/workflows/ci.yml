@@ -124,13 +124,16 @@ jobs:
           uv run --no-sync python manage.py test botcore.tests --noinput
 
   frontend:
+    permissions:
+      contents: read
     name: Vben typecheck and build
-    runs-on: ubuntu-latest
+    if: ${{ !inputs.release_version }}
+    runs-on: &frontend_runner ubuntu-latest
     timeout-minutes: 25
-    defaults:
+    defaults: &frontend_defaults
       run:
         working-directory: frontend
-    steps:
+    steps: &frontend_steps
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -170,7 +173,7 @@ jobs:
         run: pnpm --filter @vben/web-antd build
 
       - name: Package the tested revision for Fuwu
-        if: inputs.release_version
+        if: github.job == 'release-frontend'
         env:
           RELEASE_VERSION: ${{ inputs.release_version }}
         run: >-
@@ -179,12 +182,29 @@ jobs:
           --frontend-dist apps/web-antd/dist --output "$RUNNER_TEMP/bot-release"
 
       - name: Upload the release assets for the publish job
-        if: inputs.release_version
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.job == 'release-frontend'
+        uses: ./.github/actions/s3-artifact
         with:
+          operation: upload
+          bucket: ${{ vars.S3_ARTIFACT_BUCKET }}
+          region: ${{ vars.S3_ARTIFACT_REGION }}
+          role-arn: ${{ vars.S3_ARTIFACT_ROLE_ARN }}
           name: bot-fuwu-release
           path: ${{ runner.temp }}/bot-release/
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
-          overwrite: true
+
+  release-frontend:
+    name: Build and archive the verified release
+    if: >-
+      inputs.release_version != '' && github.event_name == 'workflow_dispatch' &&
+      github.repository == 'shiyi-work/bot' && github.ref == 'refs/heads/main' &&
+      github.workflow_ref == 'shiyi-work/bot/.github/workflows/fuwu-release.yml@refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: *frontend_runner
+    timeout-minutes: 25
+    defaults: *frontend_defaults
+    steps: *frontend_steps

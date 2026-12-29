@@ -17,8 +17,11 @@ concurrency:
 
 jobs:
   validate:
+    permissions:
+      contents: read
+      id-token: write
     name: Validate and package the selected main revision
-    if: github.repository == 'shiyi-work/bot' && github.ref == 'refs/heads/main'
+    if: github.repository == 'shiyi-work/bot' && github.ref == 'refs/heads/main' && inputs.version != ''
     uses: ./.github/workflows/ci.yml
     with:
       release_version: ${{ inputs.version }}
@@ -26,9 +29,13 @@ jobs:
   publish:
     name: Publish assets for Fuwu on GitHub
     needs: validate
+    if: >-
+      inputs.version != '' && github.event_name == 'workflow_dispatch' &&
+      github.repository == 'shiyi-work/bot' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
+      id-token: write
       contents: write
     steps:
       - name: Check out the tested revision
@@ -38,8 +45,12 @@ jobs:
           persist-credentials: false
 
       - name: Download the validated release assets
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: ./.github/actions/s3-artifact
         with:
+          operation: download
+          bucket: ${{ vars.S3_ARTIFACT_BUCKET }}
+          region: ${{ vars.S3_ARTIFACT_REGION }}
+          role-arn: ${{ vars.S3_ARTIFACT_ROLE_ARN }}
           name: bot-fuwu-release
           path: ${{ runner.temp }}/bot-release
 

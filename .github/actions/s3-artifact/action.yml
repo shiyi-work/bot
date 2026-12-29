@@ -1,0 +1,116 @@
+name: Private S3 artifacts
+description: Transfer ZIPs within a trusted workflow run using a repository-scoped OIDC role
+inputs:
+  python:
+    description: Use the Python 3.12 binary in an existing pinned container
+    default: ''
+  operation:
+    description: upload, download or check-new
+    required: true
+  name:
+    description: Artifact name
+    default: ''
+  path:
+    description: Upload paths (one per line) or extraction directory
+    default: ''
+  pattern:
+    description: Glob for selecting multiple artifacts
+    default: ''
+  artifact-ids:
+    description: Exact object key returned by a producer in this run
+    default: ''
+  merge-multiple:
+    description: Extract into one directory
+    default: 'false'
+  if-no-files-found:
+    description: error, warn or ignore
+    default: warn
+  retention-days:
+    description: S3 lifecycle period in days
+    default: '7'
+  compression-level:
+    description: ZIP compression from 0 to 9
+    default: '6'
+  bucket:
+    description: Private S3 bucket
+    required: true
+  region:
+    description: Bucket region
+    required: true
+  role-arn:
+    description: AWS role restricted to this repository
+    required: true
+outputs:
+  artifact-id:
+    description: Run and attempt specific S3 key
+    value: ${{ steps.transfer.outputs.artifact-id }}
+runs:
+  using: composite
+  steps:
+    - name: Check trusted context and configuration
+      shell: bash
+      env:
+        BUCKET: ${{ inputs.bucket }}
+        REGION: ${{ inputs.region }}
+        ROLE: ${{ inputs.role-arn }}
+      run: |
+        set -euo pipefail
+        [[ "$GITHUB_REPOSITORY_OWNER" == shiyi-work && "$GITHUB_EVENT_NAME" =~ ^(push|workflow_dispatch)$ ]] || exit 1
+        [[ -n "$BUCKET" && -n "$REGION" && -n "$ROLE" && -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]] || exit 1
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      if: inputs.python == ''
+      id: runtime
+      with:
+        python-version: '3.12'
+        update-environment: false
+    - name: Install the pinned transfer dependencies outside the checkout
+      id: deps
+      shell: bash
+      env:
+        PYTHON: ${{ inputs.python || steps.runtime.outputs.python-path }}
+      run: |
+        set -euo pipefail
+        lib=$("$PYTHON" -I -c 'import os,sys,tempfile; sys.stdout.write(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"]))')
+        echo "lib=$lib" >> "$GITHUB_OUTPUT"
+        "$PYTHON" -I -m pip install --isolated --disable-pip-version-check --only-binary=:all: \
+          --require-hashes --no-compile --target "$lib" -r "$GITHUB_ACTION_PATH/requirements.txt"
+    - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+      id: oidc
+      with:
+        role-to-assume: ${{ inputs.role-arn }}
+        aws-region: ${{ inputs.region }}
+        role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
+        output-credentials: true
+        output-env-credentials: false
+    - name: Transfer and verify artifact
+      id: transfer
+      working-directory: ${{ github.workspace }}
+      shell: bash
+      env:
+        PYTHON: ${{ inputs.python || steps.runtime.outputs.python-path }}
+        ARTIFACT_LIB: ${{ steps.deps.outputs.lib }}
+        ARTIFACT_BUCKET: ${{ inputs.bucket }}
+        ARTIFACT_REGION: ${{ inputs.region }}
+        ARTIFACT_OP: ${{ inputs.operation }}
+        ARTIFACT_NAME: ${{ inputs.name }}
+        ARTIFACT_PATH: ${{ inputs.path }}
+        ARTIFACT_ID: ${{ inputs.artifact-ids }}
+        ARTIFACT_PATTERN: ${{ inputs.pattern }}
+        ARTIFACT_MERGE: ${{ inputs.merge-multiple }}
+        ARTIFACT_MISSING: ${{ inputs.if-no-files-found }}
+        ARTIFACT_DAYS: ${{ inputs.retention-days }}
+        ARTIFACT_LEVEL: ${{ inputs.compression-level }}
+        AWS_ACCESS_KEY_ID: ${{ steps.oidc.outputs.aws-access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ steps.oidc.outputs.aws-secret-access-key }}
+        AWS_SESSION_TOKEN: ${{ steps.oidc.outputs.aws-session-token }}
+        AWS_EC2_METADATA_DISABLED: 'true'
+        AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true'
+      run: '"$PYTHON" -I "$GITHUB_ACTION_PATH/transfer.py"'
+    - name: Remove transfer dependencies
+      if: always() && steps.deps.outputs.lib != ''
+      shell: bash
+      env:
+        PYTHON: ${{ inputs.python || steps.runtime.outputs.python-path }}
+        LIB: ${{ steps.deps.outputs.lib }}
+      run: |
+        "$PYTHON" -I -c 'import os,shutil; shutil.rmtree(os.environ["LIB"])'

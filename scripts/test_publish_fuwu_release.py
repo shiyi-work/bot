@@ -220,5 +220,29 @@ class GitHubAdapterTests(unittest.TestCase):
         self.assertEqual(command[-1], str(Path(PACKAGE).absolute()))
 
 
+class ReleaseWorkflowTests(unittest.TestCase):
+    def test_oidc_is_only_available_to_the_main_release_job(self):
+        workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
+        ci = (workflows / "ci.yml").read_text()
+        ordinary, release = ci.split("\n  release-frontend:\n")
+        self.assertNotIn("id-token:", ordinary)
+        self.assertIn("steps: &frontend_steps", ordinary)
+        self.assertIn("if: github.job == 'release-frontend'\n        uses: ./.github/actions/s3-artifact", ordinary)
+        self.assertIn("steps: *frontend_steps", release)
+        self.assertEqual(ci.count("id-token: write"), 1)
+        gate = release.split("    if: >-\n", 1)[1].split("    permissions:", 1)[0]
+        self.assertEqual(" ".join(gate.split()), (
+            "inputs.release_version != '' && github.event_name == 'workflow_dispatch' && "
+            "github.repository == 'shiyi-work/bot' && github.ref == 'refs/heads/main' && "
+            "github.workflow_ref == 'shiyi-work/bot/.github/workflows/fuwu-release.yml@refs/heads/main'"
+        ))
+        caller = (workflows / "fuwu-release.yml").read_text()
+        self.assertIn("release_version: ${{ inputs.version }}", caller)
+        self.assertIn("needs: validate", caller)
+        self.assertIn("operation: download", caller)
+        self.assertIn("if: ${{ !inputs.release_version }}", ordinary)
+        self.assertIn("if: github.repository == 'shiyi-work/bot' && github.ref == 'refs/heads/main'", caller)
+
+
 if __name__ == "__main__":
     unittest.main()

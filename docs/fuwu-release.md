@@ -1,6 +1,8 @@
 # Bot 接入 Fuwu 发行
 
-GitHub Release 提供可校验的正式制品。Fuwu 从项目绑定的仓库导入制品，写入不可变版本目录并更新 `stable` 下载指针。GitHub Actions 只需要仓库的 `GITHUB_TOKEN`，Fuwu 的发布会话和存储凭据由 Fuwu 管理。
+GitHub Release 提供可校验的正式制品。Fuwu 从项目绑定的仓库导入制品，写入不可变版本目录并更新 `stable` 下载指针。工作流使用 `GITHUB_TOKEN` 发布 GitHub Release，Fuwu 管理自己的发布会话和存储凭据。
+
+普通 CI 不申请 OIDC 令牌。只有本仓库从 `main` 手动发版并指定版本时，发行构建和发布任务才通过 GitHub OIDC 获取临时 AWS 凭据，在私有 S3 桶中交接已验证的构建产物，保留 7 天。配置仓库变量 `S3_ARTIFACT_BUCKET`、`S3_ARTIFACT_REGION` 和 `S3_ARTIFACT_ROLE_ARN`。正式附件仍由 GitHub Release 发布。
 
 ## 首次登记
 
