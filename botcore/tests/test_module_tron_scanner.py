@@ -10,6 +10,7 @@ from django.utils import timezone
 
 from botcore.management.recharge_worker import RechargeWorker
 from botcore.models import BarkBinding, ModuleSwitch, ShopLedgerEntry, TelegramUser, TronAddress, TronSubscription
+from botcore.network import network_enabled_strict
 from botcore.tests.test_auto_recharge import RechargeFixture, TX_ID
 from botcore.tests.test_tron_notification_events import FakeTransferBlockProvider, native_transfer
 from botcore.tests.tron_store_fake import MemoryTronStore
@@ -41,6 +42,22 @@ class ScannerModuleTests(RechargeFixture, TestCase):
         ModuleSwitch.objects.create(key="tron", enabled=False)
         with self.assertRaisesMessage(CommandError, "模块已关闭"):
             self.once()
+        self.configure.assert_not_called()
+        self.open_store.assert_not_called()
+
+    def test_single_pass_rechecks_a_pause_before_opening_provider_or_store(self):
+        def pause_after_first_check(key):
+            enabled = network_enabled_strict(key)
+            self.assertTrue(enabled)
+            ModuleSwitch.objects.create(key="tron", enabled=False)
+            return enabled
+
+        with (
+            patch(f"{COMMAND}.network_enabled_strict", side_effect=pause_after_first_check) as check,
+            self.assertRaisesMessage(CommandError, "模块已关闭"),
+        ):
+            self.once()
+        check.assert_called_once_with("tron")
         self.configure.assert_not_called()
         self.open_store.assert_not_called()
 

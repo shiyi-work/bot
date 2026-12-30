@@ -1,13 +1,14 @@
 import type { RechargeAddress } from '#/api/commerce-recharges';
 import type { TelegramBot } from '#/api/telegram-bots';
 
-import { createApp, nextTick } from 'vue';
+import { nextTick } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { BotApiError } from '#/api/bot-api-error';
 
+import { createPageTestApp } from '../page-test-helpers';
 import BotList from './index.vue';
 
 const api = vi.hoisted(() => ({
@@ -74,7 +75,7 @@ async function mountList(results = [bot]) {
   await router.push(path);
   const host = document.createElement('div');
   document.body.append(host);
-  const app = createApp(BotList).use(router);
+  const app = createPageTestApp(BotList).use(router);
   app.mount(host);
   unmount = () => app.unmount();
   return { host, router };
@@ -389,12 +390,14 @@ it('按单机显示轮询证据与阻断，缺少字段及异常回执均不冒�
   expect(rows[0]?.textContent).toContain('身份校验与首次拉取已通过');
   expect(rows[0]?.textContent).toContain('最近心跳');
   expect(rows[1]?.textContent).toContain('配置启动');
-  expect(rows[1]?.textContent).toContain('网络已关闭');
-  expect(rows[1]?.querySelector('a')?.getAttribute('href')).toBe(
-    '/admin/settings?tab=network',
-  );
+  expect(rows[1]?.textContent).toContain('无法确认原因，请刷新');
+  expect(rows[1]?.querySelector('a')).toBeNull();
+  expect(rows[2]?.textContent).toContain('轮询与投递模块已关闭');
   expect(rows[2]?.querySelector('a')?.getAttribute('href')).toBe(
     '/admin/modules',
+  );
+  expect(host.querySelector('.bot-runtime-note')?.textContent).toContain(
+    '请在模块管理开启机器人轮询与投递',
   );
   expect(rows[3]?.textContent).toContain('状态未知');
   expect(rows[4]?.textContent).toContain('状态未知');
@@ -416,12 +419,16 @@ it('无管理权限时给出阻断处理路径，不暴露设置链接或令牌�
     {
       ...bot,
       runtime_state: 'blocked',
-      runtime_blocking_reason: 'network_disabled',
+      runtime_blocking_reason: 'module_disabled',
     },
   ]);
   const editor = await openEditor(host);
   expect(host.querySelector('tbody')?.textContent).toContain('请联系管理员');
   expect(host.querySelector('tbody a')).toBeNull();
+  const note = host.querySelector('.bot-runtime-note')?.textContent;
+  expect(note).toContain('请联系管理员');
+  expect(note).not.toContain('请在模块管理');
+  expect(note).not.toContain('并核对令牌');
   expect(editor.querySelector('input[type="password"]')).toBeNull();
 });
 

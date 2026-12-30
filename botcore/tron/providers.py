@@ -165,10 +165,10 @@ def configure_tron_provider(
     *, require_monitoring: bool = False, previous: TronGridProvider | None = None,
     strict_network: bool = False,
 ) -> tuple[TronGridProvider, BotSettings]:
-    """校验网络开关和 TRON API Key，再构造只读客户端。密钥直接读取已存配置或环境变量。"""
+    """校验业务模块和 TRON API Key，再构造只读客户端。密钥直接读取已存配置或环境变量。"""
     network_check = network_enabled_strict if strict_network else network_enabled
     if not network_check("tron"):
-        raise TronConfigurationError("TRON network is disabled. 请在运行设置中开启 TRON 只读网络。")
+        raise TronConfigurationError("TRON 模块不可用，请在模块管理中检查 TRON 地址监控。")
     settings = BotSettings.objects.filter(singleton_key=1).first() or BotSettings()
     if require_monitoring and not settings.tron_monitor_enabled:
         raise TronMonitoringPaused("TRON monitoring is disabled in settings.", settings.tron_poll_interval)
@@ -396,7 +396,7 @@ def _require_request_network() -> None:
     owns_connection = connection.connection is None
     try:
         if not network_enabled_strict("tron"):
-            raise OSError("TRON 只读网络已关闭。")
+            raise OSError("TRON 地址监控模块已关闭。")
     finally:
         if owns_connection and connection.connection is not None:
             connection.close()

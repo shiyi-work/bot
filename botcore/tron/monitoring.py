@@ -78,7 +78,7 @@ def check_address(
     try:
         snapshot = provider.get_snapshot(monitored.address)
     except DatabaseError:
-        # 网络许可的请求前复核必须保留数据库错误，让常驻命令进入数据库退避，
+        # 业务模块的请求前复核必须保留数据库错误，让常驻命令进入数据库退避，
         # 而不是把临时故障伪装成某一个地址的上游错误。
         raise
     except Exception as exc:

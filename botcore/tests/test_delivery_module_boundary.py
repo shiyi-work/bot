@@ -11,17 +11,16 @@ from django.test import TestCase
 
 from botcore.management.commands import deliver_tron_notifications as tron
 from botcore.management.commands import process_private_messages as private
-from botcore.models import ModuleSwitch, NetworkHeartbeat, NetworkSwitch
+from botcore.models import ModuleSwitch, NetworkHeartbeat
 from botcore.modules import module_snapshot, set_module
 
 
 class DeliveryBoundaryTests(TestCase):
     def setUp(self):
-        NetworkSwitch.objects.create(key="telegram", enabled=True)
         self.enterContext(patch("botcore.bot.transport.urllib.request.urlopen", side_effect=AssertionError))
         self.enterContext(patch("botcore.bot.tron_notification_delivery.get_tron_store", side_effect=AssertionError))
 
-    def test_old_menu_cannot_start_disabled_commands_even_with_saved_network_permission(self):
+    def test_old_menu_cannot_start_disabled_commands(self):
         with (
             module_snapshot(),
             patch.object(private, "_delivery") as lane,
@@ -52,26 +51,20 @@ class DeliveryBoundaryTests(TestCase):
             self.assertIn("模块管理", errors.getvalue())
             factory.assert_not_called()
 
-    def test_active_private_batch_does_not_survive_own_parent_or_network_disable_and_reopen(self):
+    def test_active_private_batch_does_not_survive_module_disable_and_reopen(self):
         command = private.Command(stdout=StringIO(), stderr=StringIO())
         for lane, key in (("relay", "support"), ("recharge", "commerce"), ("lookup", "telegram"),
-                          ("broadcast", "broadcasts"), ("price_888", "price_888"), ("lookup", "network"),
+                          ("broadcast", "broadcasts"), ("price_888", "price_888"), ("lookup", "tron"),
                           ("reminder", "subscriptions"), ("subscription_external", "commerce"),
-                          ("subscription_group", "network")):
+                          ("subscription_group", "telegram")):
             with self.subTest(lane=lane, key=key), module_snapshot():
                 def deliver(*, stopping):
                     self.assertFalse(stopping())
-                    if key == "network":
-                        switch = NetworkSwitch.objects.filter(pk="telegram")
-                        version = switch.get().version
-                        switch.update(enabled=False, version=version + 1)
-                        switch.update(enabled=True, version=version + 2)
-                    else:
-                        # 多条队列共用同一模块，按本轮实际版本执行快速开关。
-                        version = ModuleSwitch.objects.filter(pk=key).values_list("version", flat=True).first() or 0
-                        self.assertTrue(set_module(key, enabled=False, version=version))
-                        self.assertTrue(stopping())
-                        self.assertTrue(set_module(key, enabled=True, version=version + 1))
+                    # 多条队列共用同一模块，按本轮实际版本执行快速开关。
+                    version = ModuleSwitch.objects.filter(pk=key).values_list("version", flat=True).first() or 0
+                    self.assertTrue(set_module(key, enabled=False, version=version))
+                    self.assertTrue(stopping())
+                    self.assertTrue(set_module(key, enabled=True, version=version + 1))
                     self.assertTrue(stopping())
                     return {}
 
@@ -106,7 +99,7 @@ class DeliveryBoundaryTests(TestCase):
             notices.assert_not_called()
 
     def test_unreadable_permission_does_not_tell_operator_to_open_a_saved_switch(self):
-        with patch("botcore.network.NetworkSwitch.objects.filter", side_effect=OperationalError("synthetic detail")):
+        with patch("botcore.modules.ModuleSwitch.objects.in_bulk", side_effect=OperationalError("synthetic detail")):
             for name in (private.WORKER, tron.WORKER):
                 with self.subTest(name=name), self.assertRaises(CommandError) as raised:
                     call_command(name, "--once", stdout=StringIO(), stderr=StringIO())

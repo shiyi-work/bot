@@ -33,12 +33,11 @@ import {
   isCore,
   setModuleApi,
 } from '#/api/modules';
-import { getNetworkControlsApi } from '#/api/network-control';
+import { getRuntimeStatusApi } from '#/api/runtime-status';
 import { updateMenus } from '#/router/guard';
 import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
-import NetworkSettingsLink from '../components/network-settings-link.vue';
 import { useLiveStatus } from '../use-live-status';
 import ModuleRuntime from './module-runtime.vue';
 
@@ -53,37 +52,16 @@ const loading = shallowRef(false);
 const saving = shallowRef(false);
 let active = true;
 const allowed = computed(() => auth.can('modules.manage'));
-const canInspectNetwork = computed(
+const canInspectRuntime = computed(
   () => allowed.value && auth.can('settings.manage'),
 );
 const refresh = shallowRef(0);
-const network = useLiveStatus(
-  () => canInspectNetwork.value && !error.value && refresh.value > 0,
-  getNetworkControlsApi,
+const runtime = useLiveStatus(
+  () => canInspectRuntime.value && !error.value && refresh.value > 0,
+  getRuntimeStatusApi,
   () => refresh.value,
 );
-const loginKey = 'telegram_account_network';
 const byKey = computed(() => new Map(items.value.map((m) => [m.key, m])));
-const loginRestriction = computed(() => {
-  if (
-    !canInspectNetwork.value ||
-    !auth.session?.authenticated ||
-    !auth.session.user?.id ||
-    network.value?.can_manage === false
-  )
-    return '此开关只读，修改网络许可需要具名员工超级管理员。';
-  if (network.value === undefined) return '正在核对网络许可和修改权限…';
-  const login = byKey.value.get(loginKey);
-  const row = network.value?.networks.find((item) => item.key === loginKey);
-  if (
-    !network.value?.can_manage ||
-    !row ||
-    row.version !== login?.version ||
-    row.enabled !== login.enabled
-  )
-    return '无法确认最新网络许可或修改权限，此开关只读，请刷新状态。';
-  return '';
-});
 let identity = 0;
 let refreshAfterSave = false;
 
@@ -157,8 +135,6 @@ function dependencyLabels(item: ModuleState) {
 }
 
 function actionText(item: ModuleState) {
-  if (item.key === loginKey && !item.enabled && loginRestriction.value)
-    return '';
   if (!item.enabled) return '如需恢复，请打开此模块开关。';
   const dependency = missing(item);
   if (dependency) return `请在本页开启「${dependency}」，再核对状态。`;
@@ -170,7 +146,10 @@ function apply(modules: ModuleState[]) {
   if (items.value.some((item) => !keys.has(item.key))) {
     throw new Error('模块状态响应不完整');
   }
-  items.value = modules;
+  // 与旧后端短暂混用时也不展示已移除的联网开关。
+  items.value = modules.filter(
+    (item) => item.key !== 'telegram_account_network',
+  );
   auth.setDisabledModules(disabledAfterUpdate(auth.disabledModules, modules));
   updateMenus(router);
   refresh.value++;
@@ -195,7 +174,6 @@ async function load() {
 function toggle(item: ModuleState) {
   if (
     !allowed.value ||
-    (item.key === loginKey && loginRestriction.value) ||
     isCore(item) ||
     loading.value ||
     saving.value ||
@@ -214,7 +192,6 @@ async function save() {
   if (
     !allowed.value ||
     !target ||
-    (target.key === loginKey && loginRestriction.value) ||
     saving.value ||
     ((target.enabled || resumingDelivery.value) && !confirming.value)
   )
@@ -223,10 +200,6 @@ async function save() {
   try {
     const result = await setModuleApi(target);
     if (!active || viewer !== identity) return;
-    if (target.key === loginKey && loginRestriction.value) {
-      error.value = '网络许可或修改权限已变化，请刷新核对保存结果。';
-      return;
-    }
     apply(result.modules);
     const updated = byKey.value.get(target.key);
     if (updated?.enabled && !updated.effective) {
@@ -257,12 +230,6 @@ async function save() {
     }
   }
 }
-
-watch(loginRestriction, (reason) => {
-  if (!reason || pending.value?.key !== loginKey || saving.value) return;
-  pending.value = undefined;
-  confirming.value = false;
-});
 
 watch(
   () => auth.resumeRevision,
@@ -311,8 +278,7 @@ onBeforeUnmount(() => {
     <template #description>
       <p>
         机器人编辑、启动和停止始终保留。业务模块开关影响所有账号和机器人，关闭后保留配置和历史记录。
-        模块条件只反映开关与依赖。网络许可和任务心跳请查看
-        <NetworkSettingsLink />。
+        模块条件反映开关与依赖，实际进度以任务心跳为准。
         <template v-if="!auth.can('settings.manage')">
           当前账号无运行设置权限，请联系管理员核对。
         </template>
@@ -399,25 +365,10 @@ onBeforeUnmount(() => {
                 </template>
                 {{ actionText(item) }}
               </p>
-              <p
-                v-if="!error && item.key === loginKey && loginRestriction"
-                class="module-blocking"
-              >
-                {{ loginRestriction }}
-                <RouterLink
-                  v-if="auth.session?.local_access"
-                  :to="{
-                    path: LOGIN_PATH,
-                    query: { redirect: '/admin/modules' },
-                  }"
-                >
-                  登录员工超级管理员账号
-                </RouterLink>
-              </p>
               <ModuleRuntime
-                v-if="!error && canInspectNetwork && !isCore(item)"
+                v-if="!error && canInspectRuntime && !isCore(item)"
                 :item="item"
-                :network="network"
+                :runtime="runtime"
               />
               <RouterLink
                 v-if="item.key === 'telegram' && auth.can('bots.read')"
@@ -450,12 +401,7 @@ onBeforeUnmount(() => {
               :aria-label="item.label"
               :checked="item.enabled"
               checked-children="开"
-              :disabled="
-                loading ||
-                !!pending ||
-                !!error ||
-                (item.key === loginKey && !!loginRestriction)
-              "
+              :disabled="loading || !!pending || !!error"
               :loading="saving && pending?.key === item.key"
               un-checked-children="关"
               @change="toggle(item)"
@@ -486,12 +432,13 @@ onBeforeUnmount(() => {
       <p>{{ pending?.description }}</p>
       <template v-if="resumingDelivery">
         <p>
-          条件满足后可能继续投递旧消息。请先核对待发记录。如需先检查再放行，请先在
-          <NetworkSettingsLink /> 暂停 Telegram Bot API。
+          启用后可能立即投递积压消息。普通群发可在「消息群发」里先取消，再恢复投递。
+          如需核对单人私聊，请在维护期间保留 Web
+          服务，停止投递并防止监督器自动重启，再启用相关模块核对和取消过时的单发任务。
         </p>
-        <p v-if="network">
+        <p v-if="runtime">
           最近读取的全系统单发与群发待发合计
-          {{ network.pending_messages }} 条，数量可能变化。
+          {{ runtime.pending_messages }} 条，数量可能变化。
         </p>
         <p v-else>当前无法确认待发数量，请联系具名员工超级管理员核对。</p>
       </template>

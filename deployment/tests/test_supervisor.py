@@ -34,6 +34,7 @@ class FakeSource:
 
 class FakeRuntime:
     def __init__(self, database):
+        self.stopping = lambda: False
         self.database = database
         self.web_version = None
         self.worker_version = None

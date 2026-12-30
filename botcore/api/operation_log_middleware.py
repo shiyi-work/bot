@@ -20,7 +20,6 @@ _CONTROL_CHANGES = {
     "operation-log-settings": "log_settings",
     "bot-settings": "bot_settings",
     "module-detail": "module_switch",
-    "network-control-detail": "network_switch",
     "network-option-detail": "network_options",
 }
 
@@ -80,7 +79,6 @@ _OPERATIONS = {
     ("shop-balance-adjustment-list", "POST"): ("shop-balances", "create"),
     ("bot-settings", "PATCH"): ("settings", "update_settings"),
     ("network-option-detail", "PATCH"): ("settings", "update_settings"),
-    ("network-control-detail", "PATCH"): ("settings", "update_settings"),
     ("tron-freeze-settings", "PATCH"): ("settings", "update_settings"),
     ("tron-freeze-broadcast-list", "POST"): ("settings", "update_settings"),
     ("tron-freeze-broadcast-detail", "DELETE"): ("settings", "update_settings"),

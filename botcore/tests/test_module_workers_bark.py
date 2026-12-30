@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from botcore.management.commands import deliver_bark_notifications as worker
 from botcore.models import (
-    BarkBinding, BarkPersonalNotice, ModuleSwitch, NetworkHeartbeat, NetworkSwitch, TelegramBot,
+    BarkBinding, BarkPersonalNotice, ModuleSwitch, NetworkHeartbeat, TelegramBot,
     TelegramLoginAccount, TelegramUser,
 )
 from botcore.services import bark_incoming
@@ -138,13 +138,13 @@ class BarkWorkerSwitchTests(TestCase):
         )
         self.assertTrue(queue_private_notice(**args))
         BarkPersonalNotice.objects.create(binding=binding, version=binding.version)
-        NetworkSwitch.objects.create(key="telegram_account", enabled=False)
+        ModuleSwitch.objects.create(key="accounts", enabled=False)
         send = Mock()
         self.assertFalse(queue_private_notice(**{**args, "message_id": 2}))
         self.assertEqual(deliver_personal_batch(stopping=lambda: False, send=send)["sent"], 1)
         self.assertIn("测试", send.call_args.kwargs["title"])
         self.assertEqual(BarkPersonalNotice.objects.get(message_id=1).attempts, 0)
-        NetworkSwitch.objects.filter(key="telegram_account").update(enabled=True)
+        ModuleSwitch.objects.filter(key="accounts").update(enabled=True)
         self.assertEqual(deliver_personal_batch(stopping=lambda: False, send=send)["sent"], 1)
         self.assertIn("私聊", send.call_args.kwargs["title"])
 
@@ -152,13 +152,13 @@ class BarkWorkerSwitchTests(TestCase):
         binding = _binding()
         for _ in range(2):
             BarkPersonalNotice.objects.create(binding=binding, version=binding.version)
-        sender = Mock(side_effect=lambda **kwargs: NetworkSwitch.objects.create(key="bark", enabled=False))
+        sender = Mock(side_effect=lambda **kwargs: ModuleSwitch.objects.create(key="bark", enabled=False))
         self.assertEqual(deliver_personal_batch(stopping=lambda: False, send=sender)["sent"], 1)
         sender.assert_called_once()
         self.assertEqual(BarkPersonalNotice.objects.filter(attempts=0, lease_id__isnull=True).count(), 1)
 
     def test_heartbeat_waits_without_network_and_reports_progress_only_after_delivery_loop(self):
-        switch = NetworkSwitch.objects.create(key="bark", enabled=False)
+        switch = ModuleSwitch.objects.create(key="bark", enabled=False)
         stop = Event()
         observed = []
         command = worker.Command()
@@ -168,7 +168,7 @@ class BarkWorkerSwitchTests(TestCase):
             row = NetworkHeartbeat.objects.get(key="deliver_bark_notifications")
             observed.append((row.state, row.reason))
             if len(observed) == 1:
-                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=2)
+                ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=2)
             else:
                 stop.set()
 

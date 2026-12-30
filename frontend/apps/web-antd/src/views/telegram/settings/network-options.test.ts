@@ -11,8 +11,13 @@ const saved = vi.fn();
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/store', () => ({
   useAuthStore: () => ({
+    can: (key: string) => key === 'settings.manage',
     get session() {
-      return { authenticated: !!current.value, user: { id: current.value } };
+      return {
+        authenticated: !!current.value,
+        can_manage_network_options: canManage.value,
+        user: { id: current.value },
+      };
     },
   }),
 }));
@@ -54,8 +59,7 @@ function mount() {
   const host = document.createElement('div');
   document.body.append(host);
   const app = createApp({
-    render: () =>
-      h(NetworkOptions, { canManage: canManage.value, onSaved: saved }),
+    render: () => h(NetworkOptions, { onSaved: saved }),
   });
   app.mount(host);
   unmount = () => app.unmount();
@@ -145,6 +149,19 @@ it('限制非具名会话和非管理身份，忽略上一个管理员的迟到�
   canManage.value = false;
   await nextTick();
   expect(document.querySelector('input')).toBeNull();
+});
+
+it('两个具名超管之间切换时清空未提交草稿并重读参数', async () => {
+  mount();
+  await click('编辑SMTP邮件服务器');
+  await input('SMTP 密码', secret);
+  expect(field('SMTP 密码').value).toBe(secret);
+  current.value = 'second-operator';
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  expect(request.mock.calls[0]?.[0].signal.aborted).toBe(true);
+  await click('编辑SMTP邮件服务器');
+  expect(field('SMTP 密码').value).toBe('');
+  expect(saved).not.toHaveBeenCalled();
 });
 
 it('异常或缺组响应不开放编辑，手动重新加载后恢复', async () => {
@@ -242,24 +259,21 @@ it.each([
   '[fd00::1]',
   '[fe80::1]',
   '[::ffff:10.0.0.1]',
-])(
-  '允许本地 HTTP 节点 %s，保存时保留原地址',
-  async (host) => {
-    request.mockResolvedValueOnce(list).mockResolvedValueOnce(response(pending));
-    mount();
-    await click('编辑TRON待打包交易池');
-    const url = `http://${host}:2004/rpc`;
-    await input('交易池节点地址', url);
-    await check();
-    await click('保存参数');
-    await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
-    expect(request.mock.calls[1]?.[0].data).toEqual({
-      version: 0,
-      url,
-      api_key: '',
-    });
-  },
-);
+])('允许本地 HTTP 节点 %s，保存时保留原地址', async (host) => {
+  request.mockResolvedValueOnce(list).mockResolvedValueOnce(response(pending));
+  mount();
+  await click('编辑TRON待打包交易池');
+  const url = `http://${host}:2004/rpc`;
+  await input('交易池节点地址', url);
+  await check();
+  await click('保存参数');
+  await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(request.mock.calls[1]?.[0].data).toEqual({
+    version: 0,
+    url,
+    api_key: '',
+  });
+});
 
 it('修改名单不提交原地址或密钥，保存期间不重复写入', async () => {
   request.mockResolvedValueOnce(list).mockResolvedValueOnce(response(pending));

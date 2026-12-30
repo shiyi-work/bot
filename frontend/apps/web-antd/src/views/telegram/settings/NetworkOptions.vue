@@ -18,15 +18,19 @@ import { useAuthStore } from '#/store';
 
 import NetworkOptionEditor from './network-option-editor.vue';
 
-const props = defineProps<{ canManage: boolean }>();
 const emit = defineEmits<{ saved: [] }>();
 
 const auth = useAuthStore();
-const viewer = computed(() =>
-  props.canManage && auth.session?.authenticated
-    ? auth.session.user?.id
-    : undefined,
-);
+// 与页面一起停用，避免缓存期间更换账号时创建新的活动实例。
+// 从同一份会话核对权限和人员，不能沿用父组件上一次渲染的权限。
+const viewer = computed(() => {
+  const session = auth.session;
+  return session?.authenticated &&
+    session.can_manage_network_options &&
+    auth.can('settings.manage')
+    ? session.user?.id
+    : undefined;
+});
 const labels = {
   pending: 'TRON 待打包交易池',
   smtp: 'SMTP 邮件服务器',
@@ -114,7 +118,7 @@ onBeforeUnmount(() => controller?.abort());
       <Button :disabled="loading || !!editing" @click="reload">刷新参数</Button>
     </template>
     <p class="option-note">
-      保存后供后续请求使用。网络开关与用户授权独立管理，已保存的敏感值不会回显。
+      保存后供后续请求使用。接收通知仍需用户授权，已保存的敏感值不会回显。
     </p>
     <Alert
       v-if="failure"

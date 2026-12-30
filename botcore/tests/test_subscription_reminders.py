@@ -13,7 +13,7 @@ from django.test import TestCase, TransactionTestCase
 from botcore.bot.transport import TelegramBotIdentity, TelegramNetworkDisabled, TelegramRateLimited, TelegramReplyRejected
 from botcore.crypto import encrypt_text
 from botcore.models import (
-    ModuleSwitch, NetworkSwitch, ShopAccount, ShopOrder, ShopProduct, SubscriptionService, TelegramBot,
+    ModuleSwitch, ShopAccount, ShopOrder, ShopProduct, SubscriptionService, TelegramBot,
     TelegramBotUser, TelegramUser,
 )
 from botcore.subscriptions import reminder_delivery as delivery
@@ -53,7 +53,7 @@ class ReminderFixture:
             reminder_limit=5, service=self.service,
         )
         self.order = self.term(self.start, 5)
-        NetworkSwitch.objects.update_or_create(key="telegram", defaults={"enabled": True, "version": 1})
+        ModuleSwitch.objects.update_or_create(key="telegram", defaults={"enabled": True, "version": 1})
 
     def term(self, start, limit):
         return ShopOrder.objects.create(
@@ -456,7 +456,7 @@ class ReminderDeliveryTests(ReminderFixture, TestCase):
                 def interrupt(*_args):
                     nonlocal stopped
                     if reason == "network":
-                        NetworkSwitch.objects.filter(key="telegram").update(enabled=False, version=2)
+                        ModuleSwitch.objects.filter(key="telegram").update(enabled=False, version=2)
                     elif reason == "bot":
                         TelegramBot.objects.filter(pk=self.bot.pk).update(enabled=False)
                     else:
@@ -467,7 +467,7 @@ class ReminderDeliveryTests(ReminderFixture, TestCase):
                 self.clock.return_value = scheduled + timedelta(milliseconds=250)
                 delivery.deliver_reminder_batch(stopping=lambda: stopped)
                 self.assertEqual(self.send.call_count, index + 1)
-                NetworkSwitch.objects.filter(key="telegram").update(enabled=True, version=3)
+                ModuleSwitch.objects.filter(key="telegram").update(enabled=True, version=3)
                 TelegramBot.objects.filter(pk=self.bot.pk).update(enabled=True)
                 delivery.reset_reminder_scheduler()
                 self.tick(scheduled + timedelta(milliseconds=500))
@@ -553,7 +553,7 @@ class ReminderDeliveryTests(ReminderFixture, TestCase):
                 if reason == "restart":
                     delivery.reset_reminder_scheduler()
                 elif reason == "network":
-                    NetworkSwitch.objects.filter(key="telegram").update(enabled=True, version=3)
+                    ModuleSwitch.objects.filter(key="telegram").update(enabled=True, version=3)
                 elif reason == "module":
                     ModuleSwitch.objects.create(key="subscriptions", enabled=True, version=2)
                 self.assertEqual(self.tick(scheduled + timedelta(microseconds=1))["missed"], 1)
@@ -575,10 +575,10 @@ class ReminderDeliveryTests(ReminderFixture, TestCase):
 
     def test_network_or_module_off_and_rapid_reopen_fail_closed(self):
         self.create("once")
-        NetworkSwitch.objects.filter(key="telegram").update(enabled=False)
+        ModuleSwitch.objects.filter(key="telegram").update(enabled=False)
         self.tick(self.due)
         self.transport.get_me.assert_not_called()
-        NetworkSwitch.objects.filter(key="telegram").update(enabled=True, version=2)
+        ModuleSwitch.objects.filter(key="telegram").update(enabled=True, version=2)
         self.tick(self.due)
         self.send.assert_not_called()
         second = self.due + timedelta(minutes=10)

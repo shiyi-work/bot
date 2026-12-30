@@ -16,6 +16,7 @@ from bot_deploy.schema_lock import guard_requests
 from bot_deploy.state import State, StateError
 from django.conf import settings
 from django.core.wsgi import get_wsgi_application
+from django.urls import resolve
 from whitenoise import WhiteNoise
 
 if TYPE_CHECKING:
@@ -71,6 +72,9 @@ def create_application() -> WSGIApplication:
     settings.ROOT_URLCONF = "bot_deploy.operator"
     root = Path(os.environ.get("BOT_DEPLOY_ROOT", "/var/lib/bot"))
     django_app = guard_requests(get_wsgi_application(), root)
+    # 在主进程预加载完整路由，避免两个工作进程第一次探测时同时导入业务依赖。
+    # 此处只解析路由，各工作进程仍需自行执行真实的应用和数据库检查。
+    resolve("/deployment-health/", urlconf=settings.ROOT_URLCONF)
 
     from django.contrib import admin
 

@@ -31,7 +31,6 @@ import {
 import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
-import NetworkSettingsLink from '../components/network-settings-link.vue';
 import { useLatestList } from '../use-latest-list';
 import BotEditorModal from './bot-editor-modal.vue';
 import BotPollingStatus from './bot-polling-status.vue';
@@ -413,10 +412,11 @@ const resuming = useBotListAutoRefresh(refresh, cancelRefresh);
     <details class="bot-runtime-note">
       <summary>机器人如何应用启停与令牌变更</summary>
       <p>
-        启停按钮保存配置。请在模块管理开启机器人轮询与投递，在
-        <NetworkSettingsLink />
-        开启 Telegram Bot
-        API，并核对令牌。单机身份校验与首次拉取成功后才显示轮询中。停止后，在途请求可能先完成。
+        启停按钮保存配置。{{
+          auth.can('modules.manage') && auth.can('bots.manage')
+            ? '请在模块管理开启机器人轮询与投递，并核对令牌。'
+            : '请联系管理员核对机器人轮询与投递开关及令牌配置。'
+        }}单机身份校验与首次拉取成功后才显示轮询中。停止后，在途请求可能先完成。
       </p>
     </details>
 

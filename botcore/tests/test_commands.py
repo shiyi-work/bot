@@ -26,7 +26,8 @@ POLL_SYNC_TIMEOUT_SECONDS = 30
 class FailClosedCommandTests(TestCase):
     @patch("botcore.bot.polling.TelegramBotAPITransport")
     @patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "0"}, clear=False)
-    def test_run_bot_rejects_network_by_default(self, transport_class):
+    @patch("botcore.management.commands.run_bot.network_enabled", new=lambda key: False)
+    def test_run_bot_rejects_unavailable_network(self, transport_class):
         TelegramBot.objects.create(
             name="Configured",
             token_ciphertext=encrypt_text("1:fake-stored-token-for-tests"),
@@ -35,7 +36,7 @@ class FailClosedCommandTests(TestCase):
 
         for arguments in ((), ("--once",), ("--bot-id", "1"), ("--local-launcher",)):
             with self.subTest(arguments=arguments):
-                with self.assertRaisesMessage(CommandError, "Telegram 网络访问未启用"):
+                with self.assertRaisesMessage(CommandError, "机器人轮询不可用"):
                     call_command("run_bot", *arguments, stdout=StringIO())
 
         transport_class.assert_not_called()
@@ -71,13 +72,15 @@ class FailClosedCommandTests(TestCase):
             lock.assert_not_called()
 
     @patch.dict("os.environ", {"ENABLE_TRON_NETWORK": "0"}, clear=False)
-    def test_monitor_tron_rejects_network_by_default(self):
-        with self.assertRaisesMessage(CommandError, "TRON network is disabled"):
+    @patch("botcore.management.commands.monitor_tron.network_enabled_strict", new=lambda key: False)
+    def test_monitor_tron_rejects_unavailable_network(self):
+        with self.assertRaisesMessage(CommandError, "模块已关闭"):
             call_command("monitor_tron", "--once", stdout=StringIO())
 
     @patch.dict("os.environ", {"ENABLE_TRON_NETWORK": "0"}, clear=False)
-    def test_scan_tron_blocks_rejects_network_by_default(self):
-        with self.assertRaisesMessage(CommandError, "TRON network is disabled"):
+    @patch("botcore.management.commands.scan_tron_blocks.network_enabled_strict", new=lambda key: False)
+    def test_scan_tron_blocks_rejects_unavailable_network(self):
+        with self.assertRaisesMessage(CommandError, "模块已关闭"):
             call_command("scan_tron_blocks", "--once", stdout=StringIO())
 
     @patch("botcore.bot.polling.TelegramBotAPITransport")

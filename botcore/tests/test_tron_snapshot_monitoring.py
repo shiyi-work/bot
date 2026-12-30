@@ -16,7 +16,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from botcore import local_process_lock
-from botcore.models import BotSettings, NetworkHeartbeat, NetworkSwitch, TelegramBot, TelegramUser, TronAddress, TronSubscription
+from botcore.models import BotSettings, NetworkHeartbeat, ModuleSwitch, TelegramBot, TelegramUser, TronAddress, TronSubscription
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.monitoring import poll_enabled_addresses
@@ -489,12 +489,13 @@ class MonitorCommandTests(TestCase):
         with (
             patch.dict(os.environ, {"ENABLE_TRON_NETWORK": "0"}),
             patch.object(local_process_lock, "local_database_process_lock") as lock,
-            self.assertNumQueries(2),  # 两次启动各读取一次网络许可，不读取密钥或地址。
+            patch(f"{MONITOR_COMMAND}.network_enabled_strict", return_value=False),
+            self.assertNumQueries(0),  # 模拟网络不可用时，不读取密钥或地址。
         ):
             call_command("monitor_tron", "--local-launcher", stdout=stdout)
-            self.assertIn("运行设置", stdout.getvalue())
+            self.assertIn("模块管理", stdout.getvalue())
             with self.assertRaises(CommandError):
-                call_command("monitor_tron", stdout=StringIO())
+                call_command("monitor_tron", "--once", stdout=StringIO())
             with self.assertRaises(CommandError):
                 call_command("monitor_tron", "--local-launcher", "--once", stdout=StringIO())
             lock.assert_not_called()
@@ -577,7 +578,7 @@ class MonitorCommandTests(TestCase):
             self.assertNotIn("private", str(error.exception))
 
     def test_transient_network_switch_read_retries_without_stopping_monitor(self):
-        original_filter = NetworkSwitch.objects.filter
+        original_filter = ModuleSwitch.objects.filter
         switch_reads = 0
         waits = []
 
@@ -595,7 +596,7 @@ class MonitorCommandTests(TestCase):
                 raise KeyboardInterrupt
 
         with (
-            patch.object(NetworkSwitch.objects, "filter", side_effect=filter_switches),
+            patch.object(ModuleSwitch.objects, "filter", side_effect=filter_switches),
             patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", return_value={
                 "checked": 1, "updated": 1, "errors": 0,
             }) as poll,
@@ -610,7 +611,7 @@ class MonitorCommandTests(TestCase):
         self.assertEqual(heartbeat.state, "stopped")
 
     def test_local_launcher_enters_retry_loop_after_initial_network_read_error(self):
-        original_filter = NetworkSwitch.objects.filter
+        original_filter = ModuleSwitch.objects.filter
         switch_reads = 0
 
         def filter_switches(*args, **kwargs):
@@ -629,7 +630,7 @@ class MonitorCommandTests(TestCase):
                 raise KeyboardInterrupt
 
         with (
-            patch.object(NetworkSwitch.objects, "filter", side_effect=filter_switches),
+            patch.object(ModuleSwitch.objects, "filter", side_effect=filter_switches),
             patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", return_value={
                 "checked": 1, "updated": 1, "errors": 0,
             }) as poll,
@@ -642,7 +643,7 @@ class MonitorCommandTests(TestCase):
         self.assertEqual(waits, [5, 5])
 
     def test_direct_monitor_enters_retry_loop_after_initial_network_read_error(self):
-        original_filter = NetworkSwitch.objects.filter
+        original_filter = ModuleSwitch.objects.filter
         switch_reads = 0
 
         def filter_switches(*args, **kwargs):
@@ -662,7 +663,7 @@ class MonitorCommandTests(TestCase):
 
         with (
             patch.object(local_process_lock, "fcntl", None),
-            patch.object(NetworkSwitch.objects, "filter", side_effect=filter_switches),
+            patch.object(ModuleSwitch.objects, "filter", side_effect=filter_switches),
             patch(f"{MONITOR_COMMAND}.poll_enabled_addresses", return_value={
                 "checked": 1, "updated": 1, "errors": 0,
             }) as poll,

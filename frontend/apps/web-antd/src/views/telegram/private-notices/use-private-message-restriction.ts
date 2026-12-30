@@ -17,7 +17,7 @@ export function usePrivateMessageRestriction() {
       return '当前账号没有通过机器人发送私聊消息的权限。';
     }
     if (!auth.moduleEnabled('telegram')) {
-      return '要发送私聊消息，请在模块管理中开启机器人轮询与投递，再核对消息群发和 Bot API 网络许可。';
+      return '要发送私聊消息，请在模块管理中开启机器人轮询与投递，再核对消息群发及投递进程。';
     }
     if (!auth.moduleEnabled('broadcasts')) {
       return '要发送私聊消息，请在模块管理中开启消息群发。';

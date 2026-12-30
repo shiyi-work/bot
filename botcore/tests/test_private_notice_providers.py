@@ -11,7 +11,7 @@ from django.db import DatabaseError
 from django.test import TestCase
 
 from botcore import network_options
-from botcore.models import NetworkSwitch
+from botcore.models import ModuleSwitch
 from botcore.private_notices import providers
 from botcore.private_notices.providers import DeliveryError, normalize_target, send_notice
 
@@ -52,19 +52,20 @@ class PrivateNoticeProviderTests(TestCase):
         else:
             self.fail("投递失败应上报脱敏错误")
 
-    def test_network_requires_explicit_opt_in(self):
-        os.environ.pop("ENABLE_PRIVATE_NOTICE_NETWORK")
+    def test_disabled_modules_reject_unavailable_routes(self):
+        pause = ModuleSwitch.objects.create(pk="private_notices", enabled=False)
         with patch.object(providers, "bark") as bark:
             for channel in ("bark", "pushplus", "email", "webhook"):
                 self.assert_error(channel, TOKEN, "disabled")
-            os.environ.update(ENABLE_PRIVATE_NOTICE_NETWORK="1", ENABLE_BARK_NETWORK="0")
+            pause.delete()
+            ModuleSwitch.objects.create(pk="bark", enabled=False)
             self.assert_error("bark", TOKEN, "disabled")
             bark.send_bark.assert_not_called()
         self.https.assert_not_called()
         self.ssl_smtp.assert_not_called()
 
     def test_network_disabled_while_preparing_request_prevents_connection(self):
-        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
+        switch = ModuleSwitch.objects.create(pk="private_notices", enabled=True, version=1)
         for channel, owner, method, target in (
             ("webhook", network_options, "notice_targets", normalize_target("webhook", ALIAS)),
             ("email", network_options, "smtp_settings", normalize_target("email", ALIAS)),
@@ -74,11 +75,11 @@ class PrivateNoticeProviderTests(TestCase):
 
             def disable_after_read(*args):
                 result = original(*args)
-                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False)
+                ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=False)
                 return result
 
             with self.subTest(channel=channel), patch.object(owner, method, side_effect=disable_after_read) as read:
-                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True)
+                ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=True)
                 self.assert_error(channel, target, "disabled")
                 read.assert_called_once()
                 self.https.assert_not_called()
@@ -88,7 +89,7 @@ class PrivateNoticeProviderTests(TestCase):
         bound = normalize_target("email", ALIAS)
 
         def pause(*args, **kwargs):
-            NetworkSwitch.objects.create(pk="private_notice", enabled=False, version=1)
+            ModuleSwitch.objects.create(pk="private_notices", enabled=False, version=1)
             return self.smtp
 
         self.ssl_smtp.side_effect = pause
@@ -97,7 +98,7 @@ class PrivateNoticeProviderTests(TestCase):
         self.smtp.send_message.assert_not_called()
         self.smtp.close.assert_called_once()
 
-        NetworkSwitch.objects.filter(pk="private_notice").delete()
+        ModuleSwitch.objects.filter(pk="private_notices").delete()
         self.ssl_smtp.side_effect = None
         self.smtp.reset_mock()
         self.smtp.login.side_effect = pause
@@ -168,7 +169,7 @@ class PrivateNoticeProviderTests(TestCase):
         self.smtp.close.assert_called_once()
 
     def test_mail_does_not_login_when_permission_closes_during_post_connect_config_read(self):
-        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
+        switch = ModuleSwitch.objects.create(pk="private_notices", enabled=True, version=1)
         bound = normalize_target("email", ALIAS)
         original = network_options.smtp_settings
         calls = 0
@@ -178,7 +179,7 @@ class PrivateNoticeProviderTests(TestCase):
             calls += 1
             config = original()
             if calls == 2:
-                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+                ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
             return config
 
         with patch.object(network_options, "smtp_settings", side_effect=disable_after_post_connect_read):
@@ -189,7 +190,7 @@ class PrivateNoticeProviderTests(TestCase):
         self.smtp.close.assert_called_once()
 
     def test_mail_rechecks_permission_after_final_configuration_read(self):
-        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
+        switch = ModuleSwitch.objects.create(pk="private_notices", enabled=True, version=1)
         bound = normalize_target("email", ALIAS)
         original = network_options.smtp_settings
         calls = 0
@@ -199,7 +200,7 @@ class PrivateNoticeProviderTests(TestCase):
             calls += 1
             config = original()
             if calls == 3:
-                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+                ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
             return config
 
         with patch.object(network_options, "smtp_settings", side_effect=disable_after_final_read):
@@ -210,7 +211,7 @@ class PrivateNoticeProviderTests(TestCase):
         self.smtp.close.assert_called_once()
 
     def test_mail_rechecks_permission_after_final_target_read(self):
-        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
+        switch = ModuleSwitch.objects.create(pk="private_notices", enabled=True, version=1)
         bound = normalize_target("email", ALIAS)
         original = providers._mapped_target
         calls = 0
@@ -220,7 +221,7 @@ class PrivateNoticeProviderTests(TestCase):
             calls += 1
             result = original(channel, alias)
             if calls == 3:
-                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+                ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
             return result
 
         with patch.object(providers, "_mapped_target", side_effect=disable_after_final_target_read):
@@ -298,11 +299,11 @@ class PrivateNoticeProviderTests(TestCase):
                 self.client.connect.side_effect = None
 
     def test_webhook_rechecks_permission_after_connect(self):
-        switch = NetworkSwitch.objects.create(pk="private_notice", enabled=True, version=1)
+        switch = ModuleSwitch.objects.create(pk="private_notices", enabled=True, version=1)
         bound = normalize_target("webhook", ALIAS)
 
         def disable_during_connect(*args, **kwargs):
-            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+            ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
             return None
 
         self.client.connect.side_effect = disable_during_connect

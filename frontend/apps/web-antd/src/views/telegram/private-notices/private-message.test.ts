@@ -11,7 +11,7 @@ const session = shallowRef('7');
 const network = vi.hoisted(() =>
   vi.fn().mockResolvedValue({ broadcast_ready: true }),
 );
-vi.mock('#/api/network-control', () => ({ getNetworkControlsApi: network }));
+vi.mock('#/api/runtime-status', () => ({ getRuntimeStatusApi: network }));
 const allowed = shallowRef(true);
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/locales', () => ({ $t: (key: string) => key }));

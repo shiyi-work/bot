@@ -81,6 +81,7 @@ const canAuthorize = computed(
 
 function readOnly(member: StaffMember) {
   return (
+    member.is_debug_operator === true ||
     (member.is_superuser && !namedAdmin.value) ||
     (member.can_resolve_subscriptions === true && !canAuthorize.value)
   );
@@ -189,7 +190,7 @@ onActivated(() => {
       <template #message>
         {{
           hasActiveSuperuser
-            ? '修改网络设置需要登录超级管理员账号'
+            ? '修改节点与通知参数需要登录超级管理员账号'
             : '创建首个超级管理员'
         }}
       </template>
@@ -205,10 +206,10 @@ onActivated(() => {
           <RouterLink
             :to="{
               path: LOGIN_PATH,
-              query: { redirect: '/admin/settings?tab=network' },
+              query: { redirect: '/admin/settings' },
             }"
           >
-            登录超级管理员并前往网络调用
+            登录超级管理员并前往运行设置
           </RouterLink>
         </template>
       </template>

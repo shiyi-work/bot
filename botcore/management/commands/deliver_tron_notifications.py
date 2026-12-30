@@ -11,7 +11,6 @@ from django.db import DatabaseError, close_old_connections, connection, connecti
 from botcore.bot.freeze_groups import FreezeGroupDelivery
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.modules import module_revision
-from botcore.network import network_enabled_strict
 from botcore.network_health import TTL, generation, pulse
 from botcore.runtime_logging import (
     RuntimeLogValue, RuntimeWarningLimiter, elapsed_ms, format_runtime_event, write_runtime_event,
@@ -24,8 +23,6 @@ WORKER = "deliver_tron_notifications"
 
 
 def _pause_reason() -> str:
-    if not network_enabled_strict("telegram"):
-        return "network_disabled"
     return "module_disabled" if module_revision("telegram", "tron") is None else ""
 
 
@@ -66,7 +63,7 @@ class _DeliveryHealth:
 
 
 class Command(BaseCommand):
-    help = "投递 Telegram 私聊提醒和已绑定的冻结群广播，默认关闭网络。"
+    help = "投递 Telegram 私聊提醒和已绑定的冻结群广播。"
 
     def add_arguments(self, parser: ArgumentParser) -> None:
         parser.add_argument("--once", action="store_true", help="私聊和群组各处理一批到期任务后退出。")
@@ -80,11 +77,6 @@ class Command(BaseCommand):
         self.output_lock = threading.Lock()
         try:
             paused = _pause_reason()
-            if paused == "network_disabled":
-                raise CommandError(format_runtime_event(
-                    LOG_COMPONENT, "ERROR", "tron.delivery_network_disabled",
-                    "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。",
-                ))
             if paused:
                 self._event(
                     "WARNING", "tron.delivery_paused",
@@ -92,7 +84,7 @@ class Command(BaseCommand):
                 )
                 return
         except DatabaseError:
-            raise CommandError("暂时无法读取网络或模块开关，请检查数据库连接并重试。") from None
+            raise CommandError("暂时无法读取业务模块，请检查数据库连接并重试。") from None
         self.health = _DeliveryHealth()
         deliveries = (TronNotificationDelivery(emit=self._event), FreezeGroupDelivery(emit=self._event))
         stop = threading.Event()
@@ -171,15 +163,13 @@ class Command(BaseCommand):
                             "WARNING", "tron.delivery_paused",
                             "配置已更新，本批投递已暂停。请核对运行设置和模块管理后重试。"
                             if paused == "starting" else
-                            "本批投递已暂停。请在运行设置检查 Telegram Bot API 许可。"
-                            if paused == "network_disabled" else
                             "本批投递已暂停。请在模块管理检查机器人轮询与投递和 TRON 地址监控。",
                             lane="冻结群广播" if groups else "私聊提醒", **counts,
                         )
                         if once:
                             return
                         self.health.report(groups, revision, "waiting", paused)
-                        if paused in {"network_disabled", "module_disabled"}:
+                        if paused == "module_disabled":
                             # 两路共用开关，任一路确认停用即唤醒另一条，退出线程池并交还连接。
                             stop.set()
                             return

@@ -12,6 +12,7 @@ export interface StaffMember {
   first_name?: string;
   id: number;
   is_active: boolean;
+  is_debug_operator?: boolean;
   is_superuser: boolean;
   last_login: null | string;
   name: string;

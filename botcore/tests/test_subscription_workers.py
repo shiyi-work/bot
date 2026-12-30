@@ -17,9 +17,9 @@ from botcore.bot.private_lanes import SUBSCRIPTION_LANES
 from botcore.crypto import encrypt_text
 from botcore.management.commands import process_private_messages as private
 from botcore.management.commands import supervise_network_workers as supervisor
-from botcore.models import ModuleSwitch, NetworkHeartbeat, NetworkSwitch
+from botcore.models import ModuleSwitch, NetworkHeartbeat
 from botcore.modules import set_module
-from botcore.network_control import network_report
+from botcore.runtime_status import runtime_status
 from botcore.subscriptions.draft_models import ReminderDraft
 from botcore.subscriptions.reminder_models import ReminderDelivery
 from botcore.tests.test_subscription_holds import HoldFixture
@@ -52,11 +52,11 @@ class SubscriptionCommandTests(ReminderFixture, TestCase):
 
     def test_disabled_network_or_parent_never_starts_a_subscription_batch(self):
         with patch.object(private, "_delivery") as delivery:
-            NetworkSwitch.objects.filter(pk="telegram").update(enabled=False)
-            with self.assertRaises(CommandError):
-                self.once()
-            NetworkSwitch.objects.filter(pk="telegram").update(enabled=True)
-            for key in ("telegram", "commerce", "subscriptions"):
+            ModuleSwitch.objects.filter(pk="telegram").update(enabled=False)
+            self.once()
+            self.assertIn("暂停", self.output.getvalue())
+            ModuleSwitch.objects.filter(pk="telegram").update(enabled=True)
+            for key in ("commerce", "subscriptions"):
                 with self.subTest(key=key):
                     switch = ModuleSwitch.objects.create(key=key, enabled=False)
                     self.once()
@@ -89,7 +89,7 @@ class SubscriptionCommandTests(ReminderFixture, TestCase):
         self.assertFalse(network_health.broadcast_ready())
         self.assertTrue(set_module("subscriptions", enabled=False, version=0))
         self.assertTrue(set_module("subscriptions", enabled=True, version=1))
-        workers = network_report(can_manage=False)["workers"]
+        workers = runtime_status()["workers"]
         self.assertEqual(
             {w["key"] for w in workers if w["state"] == "stale" and w["key"] in SUBSCRIPTION_LANES},
             set(SUBSCRIPTION_LANES),
@@ -99,7 +99,7 @@ class SubscriptionCommandTests(ReminderFixture, TestCase):
 # 离线清理结束会回收所在工作线程的全部连接，不能让它关闭 TestCase 的外层事务。
 class OfflineDraftTests(ReminderFixture, TransactionTestCase):
     def test_offline_cleanup_erases_only_expired_draft_without_telegram(self):
-        NetworkSwitch.objects.filter(pk="telegram").update(enabled=False)
+        ModuleSwitch.objects.filter(pk="telegram").update(enabled=False)
         draft = ReminderDraft.objects.create(
             account=self.account, term=self.order, kind="once", next_at=self.due,
             text_ciphertext=encrypt_text("测试草稿"), expires_at=self.due,
@@ -118,7 +118,7 @@ class OfflineDraftTests(ReminderFixture, TransactionTestCase):
 
 class OfflineDeadlineTests(HoldFixture, TransactionTestCase):
     def test_disconnected_deadlines_advance_once_without_calling_a_provider(self):
-        NetworkSwitch.objects.create(key="telegram", enabled=False)
+        ModuleSwitch.objects.create(key="telegram", enabled=False)
         ModuleSwitch.objects.create(key="subscriptions", enabled=False)
         with patch("django.utils.timezone.now", return_value=timezone.now() - timedelta(hours=3)):
             hold = self.pending()
@@ -153,7 +153,6 @@ class SubscriptionLoopTests(SimpleTestCase):
             patch.object(stop, "wait", side_effect=advance),
             patch.object(private.threading, "Thread"),
             patch.object(private, "_current_lanes", return_value=("relay",)),
-            patch.object(private, "network_enabled_strict", return_value=True),
             patch.object(private, "close_old_connections"),
             patch.object(private, "purge_reminder_drafts", side_effect=[OperationalError("缺少草稿表"), 1]) as purge,
             patch.object(private.holds, "expire_due") as expire,

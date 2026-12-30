@@ -6,7 +6,7 @@ from threading import Event
 from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
-from django.core.management import CommandError, call_command
+from django.core.management import call_command
 from django.db import connection
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
@@ -24,6 +24,7 @@ from botcore.bot.transport import (
 from botcore.crypto import encrypt_text
 from botcore.management.commands.process_private_messages import Command
 from botcore.models import BotSupportSettings, PrivateSupportTask, SupportReplyLink, TelegramBot
+from botcore.modules import set_module
 from botcore import network_health
 
 
@@ -350,17 +351,30 @@ class PrivateSupportDeliveryTests(TestCase):
             self.assertEqual(PrivateSupportTask.objects.count(), 1)
             self.assertEqual(cleanup_expired_support_tasks(), 1)
 
+    def test_command_preserves_pending_task_until_telegram_resumes(self):
+        task = self.enqueue()
+        self.enterContext(patch.object(private_support_delivery, "TelegramBotAPITransport", self.factory))
+        self.assertTrue(set_module("telegram", enabled=False, version=0))
+        errors = StringIO()
+        with patch(
+            "botcore.management.commands.process_private_messages.PrivateSupportDelivery", wraps=PrivateSupportDelivery,
+        ) as delivery:
+            call_command("process_private_messages", "--once", stdout=StringIO(), stderr=errors)
+        self.assertIn("模块管理", errors.getvalue())
+        delivery.assert_not_called()
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts, task.lease_id), (Status.PENDING, 0, None))
+
+        self.assertTrue(set_module("telegram", enabled=True, version=1))
+        with patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="0"):
+            call_command("process_private_messages", "--once", stdout=StringIO())
+        self.transport.send_message_with_id.assert_called_once()
+        self.transport.copy_message.assert_called_once()
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts, task.lease_id), (Status.SENT, 1, None))
+
 
 class PrivateSupportCommandTests(TransactionTestCase):
-    def test_network_gate_checks_before_worker_creation(self):
-        with (
-            patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "0"}),
-            patch("botcore.management.commands.process_private_messages.PrivateSupportDelivery") as delivery,
-            self.assertRaisesMessage(CommandError, "运行设置"),
-        ):
-            call_command("process_private_messages", "--once", stdout=StringIO())
-        delivery.assert_not_called()
-
     def test_once_processes_one_batch_per_lane(self):
         output = StringIO()
         with (

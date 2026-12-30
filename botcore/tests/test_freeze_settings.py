@@ -58,7 +58,7 @@ class FreezeSettingsApiTests(TestCase):
         }
 
     def test_get_hides_credentials_and_lists_available_public_targets(self):
-        available = {"pending_available": True, "sentinel_available": False, "broadcast_available": True}
+        available = {"pending_available": True, "sentinel_available": True, "broadcast_available": True}
         with patch.dict("os.environ", {
             "ENABLE_TRON_NETWORK": "1", "TRON_PENDING_API_URL": "https://node.example.test",
             "TRON_PENDING_API_ALLOWED_HOSTS": "node.example.test",
@@ -122,7 +122,7 @@ class FreezeSettingsApiTests(TestCase):
             device_key="fake-device", private_account=self.account, private_since=timezone.now(),
         )
         with patch.dict("os.environ", ENABLE_BARK_NETWORK="0"):
-            self.assertEqual(len(self.client.get(self.url).json()["accounts"]), 1)
+            self.assertEqual(self.client.get(self.url).json()["accounts"], [])
         with patch.dict("os.environ", ENABLE_BARK_NETWORK="1"):
             self.assertEqual(self.client.get(self.url).json()["accounts"], [])
             self.assertEqual(self.client.patch(self.url, body, format="json").status_code, 409)

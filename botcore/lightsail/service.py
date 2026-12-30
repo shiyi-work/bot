@@ -68,9 +68,9 @@ def _require_cloud(expected: str | None = None, *, lock: bool = False) -> str:
     check_module()
     revision = request_generation(_NETWORK) if not lock or lock_network(_NETWORK) else None
     if revision is None:
-        raise LightsailError("AWS 网络访问已关闭，请在「运行设置」中开启 AWS 光帆网络。", 503)
+        raise LightsailError("无法确认 AWS 光帆模块当前状态，请刷新并核对。", 503)
     if expected is not None and revision != expected:
-        raise LightsailError("AWS 网络设置已变更，请刷新后重新确认。", 409)
+        raise LightsailError("AWS 光帆模块已变更，请刷新后重新确认。", 409)
     return revision
 
 
@@ -152,7 +152,7 @@ def _reserve(account_id, data, fingerprint, checked_at, operator_id, revision):
                 pk=account_id, version=data["version"], enabled=True,
             ).exists():
                 raise LightsailError(_STALE, 409)
-            # 和网络开关写入串行化。占位提交后即视为在途，后续关网不会取消这笔操作。
+            # 和光帆模块变更串行化。占位提交后即视为在途，停用模块不会取消这笔操作。
             _require_cloud(revision, lock=True)
             LightsailOperation.objects.create(
                 request_id=data["request_id"], fingerprint=fingerprint, active_target=target,

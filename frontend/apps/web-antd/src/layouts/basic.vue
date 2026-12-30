@@ -221,8 +221,16 @@ onBeforeUnmount(() => {
       <span class="bot-brand">Bot 控制台</span>
     </template>
     <template #user-dropdown>
+      <button
+        v-if="authStore.session?.local_debug_admin"
+        type="button"
+        class="px-3 text-sm"
+        @click="router.push(LOGIN_PATH)"
+      >
+        本机调试超管 · 切换账号
+      </button>
       <UserDropdown
-        v-if="authStore.session?.authenticated"
+        v-else-if="authStore.session?.authenticated"
         :avatar
         :menus
         :text="userStore.userInfo?.realName"

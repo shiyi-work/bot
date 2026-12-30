@@ -1,4 +1,4 @@
-"""按共享网络许可调度后台任务。仅启动固定的管理命令，不接受外部命令或网络参数。"""
+"""按业务模块及运行条件调度后台任务。仅启动固定的管理命令，不接受外部命令或网络参数。"""
 
 import signal
 import subprocess
@@ -16,7 +16,6 @@ from botcore.bot.private_lanes import SUBSCRIPTION_LANES, active_lanes
 from botcore.bot.private_support_delivery import cleanup_expired_reply_links, cleanup_expired_support_tasks
 from botcore.bot.reminder_input import purge_reminder_drafts
 from botcore.modules import disabled_modules
-from botcore.network import network_snapshot
 from botcore.network_health import freeze_source_enabled, prepare_worker_start, pulse
 from botcore.network_worker_group import NetworkWorkerGroup, worker_groups_supported
 from botcore.private_notices.delivery import prune_deliveries
@@ -43,7 +42,7 @@ CHILD_LANES = {
 LOCAL_CLEANUPS = {
     "deliver_bark_notifications": (prune_personal_notices,),
     "deliver_private_notices": (prune_deliveries,),
-    # 关网时只推进 SQL 到期状态和清理草稿，不调用外部适配器或投递通知。
+    # 任务暂停时只推进 SQL 到期状态和清理草稿，不调用外部适配器或投递通知。
     "process_private_messages": (cleanup_expired_reply_links, cleanup_expired_support_tasks, purge_reminder_drafts, expire_due),
 }
 
@@ -55,33 +54,23 @@ def _worker_state(name: str, state: str, reason: str = ""):
 
 
 def worker_commands(*, local_launcher=False, loopback_web=False, with_bot=False, with_tron_notifications=False):
-    """一次读取同时决定默认值来源和许可。已有数据库开关始终优先于本地启动参数。"""
-    networks = network_snapshot()
+    """兼容旧调用参数，各启动方式统一按模块和运行条件调度。"""
     disabled = disabled_modules()
-    telegram, version = networks["telegram"]
-    tron = networks["tron"][0] and "tron" not in disabled
     commands = set()
-    if telegram and "telegram" not in disabled:
-        if not local_launcher or version:
-            commands.update(("run_bot", "process_private_messages", "deliver_tron_notifications"))
-        else:
-            # 保留旧版定向启动参数。仅通知投递的显式许可不能顺带启用私聊与轮询。
-            if with_bot or (loopback_web and not with_tron_notifications):
-                commands.update(("run_bot", "process_private_messages"))
-            if with_tron_notifications:
-                commands.add("deliver_tron_notifications")
+    if "telegram" not in disabled:
+        commands.update(("run_bot", "process_private_messages", "deliver_tron_notifications"))
         # 私聊进程共用多条队列，最后一条停用后才交还进程资源。
         if not active_lanes(disabled):
             commands.discard("process_private_messages")
         if "tron" in disabled:
             commands.discard("deliver_tron_notifications")
-    if tron:
+    if "tron" not in disabled:
         commands.update(("monitor_tron", "scan_tron_blocks"))
-    if freeze_source_enabled(networks, disabled, pending_url):
+    if freeze_source_enabled(disabled, pending_url):
         commands.add("monitor_freeze_sources")
-    if networks["private_notice"][0] and "private_notices" not in disabled:
+    if "private_notices" not in disabled:
         commands.add("deliver_private_notices")
-    if networks["bark"][0] and "bark" not in disabled:
+    if "bark" not in disabled:
         commands.add("deliver_bark_notifications")
     return commands
 
@@ -211,7 +200,7 @@ class WorkerPool:
 
 
 class Command(BaseCommand):
-    help = "动态启停网络任务，开关由后台运行设置控制。"
+    help = "按业务模块、运行配置和任务状态调度后台进程。"
 
     def add_arguments(self, parser):
         for flag in ("local-launcher", "loopback-web", "with-bot", "with-tron-notifications"):
@@ -252,12 +241,12 @@ class Command(BaseCommand):
                     close_old_connections()
                     desired = worker_commands(**launch)
                 except DatabaseError as exc:
-                    # 异常时不得保留旧许可或回退环境。恢复后再按当前开关重新启动。
+                    # 无法读取运行配置时暂停任务，恢复后重新核对模块及当前代际。
                     pool.reconcile(set())
                     pulse("supervisor", state="error", reason="database_error")
                     if pool.warnings.permits("network_config"):
                         self._event(
-                            "WARNING", "network.config_unavailable", "无法读取网络许可，暂停后台任务。",
+                            "WARNING", "network.config_unavailable", "无法读取运行配置，暂停后台任务。",
                             error_type=type(exc).__name__,
                         )
                 else:

@@ -52,6 +52,9 @@ vi.mock('#/views/telegram/tron-addresses/index.vue', () => ({
 vi.mock('#/views/telegram/bots/index.vue', () => ({
   default: { render: () => '机器人管理' },
 }));
+vi.mock('#/views/telegram/broadcasts/index.vue', () => ({
+  default: { render: () => '核对待发群发' },
+}));
 vi.mock('#/views/telegram/commerce/subscription-cases.vue', () => ({
   default: { render: () => '订阅异常待办' },
 }));
@@ -106,6 +109,17 @@ function restoreTab() {
 function signalChange(key = moduleChangeKey) {
   window.dispatchEvent(new StorageEvent('storage', { key }));
 }
+
+it('本机调试超管可打开登录页切换员工，不因调试标记增加能力', async () => {
+  const { router, host } = await mountPage(
+    { ...session, local_debug_admin: true },
+    '/auth/login',
+  );
+  expect(router.currentRoute.value.path).toBe('/auth/login');
+  expect(host.textContent).toContain('后台登录');
+  await router.push('/admin/staff');
+  expect(router.currentRoute.value.path).toBe('/403');
+});
 
 function deferSession() {
   let resolve!: (response: Response) => void;
@@ -175,8 +189,9 @@ it.each([
     '/admin/broadcasts',
     'broadcasts.manage',
     ['telegram', 'broadcasts'],
-    '依赖的机器人轮询与投递已关闭',
+    '核对待发群发',
   ],
+  ['/admin/broadcasts', 'bots.read', ['broadcasts'], '无权访问'],
 ] as const)(
   '直达 %s 时区分父模块、可读来源与子页面权限',
   async (path, role, keys, expected) => {

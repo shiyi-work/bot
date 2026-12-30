@@ -15,7 +15,7 @@ from botcore.bot.price_888_menu import parse_price_888_callback
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, TelegramTransport
 from botcore.bot.updates import handle_update
 from botcore.models import (
-    NetworkSwitch,
+    ModuleSwitch,
     Price888Watch,
     PrivateSupportTask,
     TelegramBot,
@@ -113,14 +113,13 @@ class Price888MenuTests(TransactionTestCase):
     def test_saved_off_disables_quotes_and_preserves_watch_details(self):
         self.begin()
         self.send("4000")
-        NetworkSwitch.objects.create(key="price_888", enabled=False)
+        ModuleSwitch.objects.create(key="price_888", enabled=False)
         self.assertIn("已停用", self.send("💱 汇率")["text"])
         self.rate.assert_not_called()
+        self.assertIn("已停用", self.send("📋 我的监控")["text"])
+        ModuleSwitch.objects.filter(pk="price_888").delete()
         overview = self.send("📋 我的监控")
-        detail = self.click(overview, "📋 普通号码")
-        for item in (overview, detail):
-            self.assertIn("等待行情服务开启", item["text"])
-            self.assertNotIn("监控中", item["text"])
+        self.assertIn("监控中", self.click(overview, "📋 普通号码")["text"])
         self.assertTrue(Price888Watch.objects.get().enabled)
 
     def test_floor_failed_delivery_freezes_quote_and_replays_without_refetch(self):
@@ -148,9 +147,9 @@ class Price888MenuTests(TransactionTestCase):
         self.rate.side_effect = self.fetch.side_effect = MarketUnavailable
         self.assertIn("暂时不可用", self.send("汇率")["text"])
         self.assertIn("暂时不可用", self.click(reply, "🔄 刷新")["text"])
-        with override_settings(ENABLE_PRICE_888_NETWORK=False):
-            self.assertIn("已停用", self.send("💱 汇率")["text"])
-            self.assertIn("已停用", self.click(choices, "✨ 无4号码")["text"])
+        ModuleSwitch.objects.create(key="price_888", enabled=False)
+        self.assertIn("已停用", self.send("💱 汇率")["text"])
+        self.assertIn("已停用", self.click(choices, "✨ 无4号码")["text"])
         self.assertEqual(self.rate.call_count, 1)
         self.assertEqual(self.fetch.call_count, 3)
         self.assertFalse(PrivateSupportTask.objects.exists())

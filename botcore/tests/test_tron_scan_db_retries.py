@@ -21,7 +21,7 @@ class ScannerConnectionTests(TransactionTestCase):
             patch.object(scan_tron_blocks, "network_enabled_strict", return_value=False),
             patch.object(scan_tron_blocks, "generation", return_value="revision-1"),
             patch.object(scan_tron_blocks, "configure_tron_provider") as configure,
-            self.assertRaisesMessage(CommandError, "TRON network is disabled"),
+            self.assertRaisesMessage(CommandError, "模块已关闭"),
         ):
             command._run({
                 "once": False, "confirmations": 0, "fetch_workers": 1, "batch_size": 1, "verbosity": 0,
@@ -94,10 +94,10 @@ class ScannerConnectionTests(TransactionTestCase):
             call.close(),
         ])
         heartbeat.assert_any_call(
-            "scan_tron_blocks", state="waiting", reason="network_disabled", generation="revision-1",
+            "scan_tron_blocks", state="waiting", reason="module_disabled", generation="revision-1",
         )
         heartbeat.assert_any_call(
-            "recharge", state="waiting", reason="network_disabled", generation="revision-1",
+            "recharge", state="waiting", reason="module_disabled", generation="revision-1",
         )
 
     def test_continuous_scanner_retries_temporary_network_switch_error(self):
@@ -126,6 +126,31 @@ class ScannerConnectionTests(TransactionTestCase):
         configure.assert_called_once_with(strict_network=True)
         scan.assert_called_once()
         wait.assert_called_once_with(15)
+
+    def test_local_launcher_rechecks_module_after_failed_startup_probe_before_configuring_provider(self):
+        checks = [OperationalError("startup"), OperationalError("retry"), True]
+        wait = Mock(return_value=False)
+
+        @contextmanager
+        def lock(worker, stop_event, on_wait):
+            with patch.object(stop_event, "wait", wait):
+                yield True
+
+        with (
+            patch.object(scan_tron_blocks, "local_database_process_lock", new=lock),
+            patch.object(scan_tron_blocks, "generation", return_value="revision-1"),
+            patch.object(scan_tron_blocks, "network_enabled_strict", side_effect=checks) as enabled,
+            patch.object(scan_tron_blocks, "disabled_modules", return_value=frozenset()),
+            patch.object(scan_tron_blocks, "pulse"),
+            patch.object(scan_tron_blocks, "RechargeWorker"),
+            patch.object(scan_tron_blocks, "configure_tron_provider", side_effect=KeyboardInterrupt) as configure,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            call_command("scan_tron_blocks", "--local-launcher", stdout=StringIO(), stderr=StringIO())
+
+        self.assertEqual(enabled.call_args_list, [call("tron")] * 3)
+        wait.assert_called_once_with(scan_tron_blocks.RETRY_SECONDS)
+        configure.assert_called_once_with(strict_network=True)
 
     def test_one_shot_network_switch_database_error_fails_without_waiting(self):
         command = scan_tron_blocks.Command(stdout=StringIO(), stderr=StringIO())
@@ -358,7 +383,7 @@ class ScannerConnectionTests(TransactionTestCase):
             patch.object(scan_tron_blocks, "refresh_monitored_addresses"),
             patch.object(scan_tron_blocks, "scan_blocks", side_effect=KeyboardInterrupt) as scan,
             patch.object(scan_tron_blocks, "RechargeWorker"),
-            patch.object(scan_tron_blocks, "pulse"),
+            patch.object(scan_tron_blocks, "pulse") as heartbeat,
             patch.object(command, "_event"),
             patch.object(scan_tron_blocks.time, "sleep", return_value=None) as wait,
             self.assertRaises(KeyboardInterrupt),
@@ -368,6 +393,8 @@ class ScannerConnectionTests(TransactionTestCase):
                 "batch_size": 1, "verbosity": 0,
             })
 
+        for task in ("scan_tron_blocks", "recharge"):
+            heartbeat.assert_any_call(task, state="waiting", reason="module_disabled", generation="revision-1")
         self.assertEqual(network.call_count, 3)
         self.assertEqual(configure.call_args_list, [call(strict_network=True), call(strict_network=True)])
         wait.assert_called_once_with(3)

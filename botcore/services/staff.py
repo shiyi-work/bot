@@ -2,6 +2,7 @@
 
 from django.contrib.admin.models import ADDITION, CHANGE, LogEntry
 from django.contrib.auth import get_user_model
+from django.contrib.auth.hashers import UNUSABLE_PASSWORD_PREFIX
 from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
@@ -14,6 +15,15 @@ from botcore.api.operator_access import (
 from botcore.tron.persistence import reserve_sqlite_write
 
 
+# 调试身份只用于本机操作归属，不能使用密码登录，也不计入可接管后台的正式超管。
+DEBUG_OPERATOR_NAME = "bot-local-debug"
+DEBUG_OPERATOR_MARKER = UNUSABLE_PASSWORD_PREFIX + "bot-local-debug"
+
+
+def is_debug_operator(user):
+    return user.username == DEBUG_OPERATOR_NAME and user.password == DEBUG_OPERATOR_MARKER
+
+
 class StaffValidationError(ValueError):
     def __init__(self, field, message):
         self.field = field
@@ -23,6 +33,7 @@ class StaffValidationError(ValueError):
 def active_superusers():
     return (
         get_user_model().objects.filter(is_staff=True, is_active=True, is_superuser=True)
+        .exclude(username=DEBUG_OPERATOR_NAME, password=DEBUG_OPERATOR_MARKER)
         .alias(login_name=Trim("username")).exclude(login_name="")
     )
 
@@ -48,6 +59,8 @@ def _locked_target(operator, target_id, local_access):
     target = rows.get(target_id)
     if not target or not target.is_staff:
         raise StaffValidationError("id", "员工已变更，请刷新后重试。")
+    if is_debug_operator(target):
+        raise PermissionDenied("本机调试身份不可通过员工管理修改。")
     return target
 
 

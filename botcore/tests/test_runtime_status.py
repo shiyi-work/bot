@@ -2,7 +2,6 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
 from threading import Barrier, Event
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -19,23 +18,23 @@ from botcore.management.commands.process_private_messages import Command as Priv
 from botcore.models import (
     BroadcastDelivery, ModuleSwitch, NetworkHeartbeat, NetworkSwitch, OperationLog, TelegramBot, TelegramBroadcast,
 )
-from botcore.modules import ACCOUNT_LOGIN_MODULE, module_enabled, module_snapshot, set_module
+from botcore.modules import module_enabled, module_snapshot, set_module
 from botcore.network import NETWORKS, lock_network, network_enabled, network_enabled_strict, network_snapshot
-from botcore.network_control import bark_status
-from botcore.network_health import TTL, broadcast_ready, generation, pulse, recharge_ready, request_generation
+from botcore.runtime_status import bark_status
+from botcore.network_health import TTL, WORKERS, broadcast_ready, generation, pulse, recharge_ready, request_generation
 from botcore.tests.tron_store_fake import MemoryTronStore
 
 
-ROOT = "/api/network-controls/"
+ROOT = "/api/runtime-status/"
 ENV = {f"ENABLE_{key.upper()}_NETWORK": "0" for key in NETWORKS}
 
 
-def item(data, key, section="networks"):
+def item(data, key, section="services"):
     return next(row for row in data[section] if row["key"] == key)
 
 
-@override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=True, ENABLE_AWS_LIGHTSAIL_NETWORK=False, ENABLE_PRICE_888_NETWORK=False)
-class NetworkControlTests(TestCase):
+@override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=True)
+class RuntimeStatusTests(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, ENV))
         self.admin = get_user_model().objects.create_superuser("network-test-admin")
@@ -43,134 +42,81 @@ class NetworkControlTests(TestCase):
         self.client.force_login(self.admin)
 
     def write(self, key, enabled, version=0, **extra):
-        return self.client.patch(ROOT + key + "/", dict(enabled=enabled, version=version, **extra), format="json")
+        return self.client.patch("/api/network-controls/" + key + "/", dict(enabled=enabled, version=version, **extra), format="json")
 
-    def test_existing_environment_is_inherited_and_only_a_saved_choice_overrides_it(self):
-        self.assertTrue(all(not enabled and version == 0 for enabled, version in network_snapshot().values()))
-        with patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="1", ENABLE_TELEGRAM_ACCOUNT_NETWORK="1"):
-            self.assertTrue(lock_network("telegram"))
-            response = self.client.get(ROOT)
-            self.assertEqual(response.status_code, 200)
-            self.assertIn("no-store", response["Cache-Control"])
-            body = response.json()
-            self.assertTrue(body["can_manage"])
-            self.assertEqual({r["key"] for r in body["networks"]}, {*NETWORKS, ACCOUNT_LOGIN_MODULE})
-            self.assertEqual(item(body, "telegram")["source"], "environment")
-            self.assertEqual(item(body, "telegram")["state"], "waiting")
-            self.assertFalse(body["broadcast_ready"])
-            self.assertFalse(body["recharge_ready"])
-            self.assertTrue(item(body, ACCOUNT_LOGIN_MODULE)["enabled"])
-            self.assertEqual(self.write("telegram", False).status_code, 200)
-            self.assertFalse(network_enabled("telegram"))
-            self.assertEqual(self.write("telegram", False).status_code, 409)
-            self.assertEqual(self.write("telegram", True, 1, confirm_pending=0).status_code, 200)
-        self.assertTrue(network_enabled("telegram"))
-        self.assertEqual(NetworkSwitch.objects.get().version, 2)
-        self.assertEqual(LogEntry.objects.filter(user=self.admin).count(), 2)
-        self.assertEqual(OperationLog.objects.filter(resource="settings", status_code=200).count(), 2)
-
-    def test_each_control_roundtrips_without_changing_other_services(self):
-        for key in NETWORKS:
-            extra = {"confirm_pending": 0} if key == "telegram" else {}
-            on = self.write(key, True, **extra)
-            self.assertEqual(on.status_code, 200)
-            current = item(on.json(), key)
-            self.assertEqual((current["enabled"], current["version"], current["source"]), (True, 1, "database"))
-            self.assertEqual([k for k in NETWORKS if network_enabled(k)], [key])
-            extra = {"confirm_recharges": 0} if key == "tron" else {}
-            self.assertEqual(self.write(key, False, 1, **extra).status_code, 200)
-            self.assertFalse(network_enabled(key))
-
-    def test_versioned_login_alias_does_not_authorize_listeners(self):
-        self.assertEqual(self.write(ACCOUNT_LOGIN_MODULE, True).status_code, 200)
-        self.assertTrue(module_enabled(ACCOUNT_LOGIN_MODULE))
-        self.assertFalse(network_enabled("telegram_account"))
-        self.assertFalse(NetworkSwitch.objects.exists())
-        old_path = f"/api/modules/{ACCOUNT_LOGIN_MODULE}/"
-        changed = self.client.patch(old_path, {"enabled": False, "version": 1}, format="json")
-        self.assertEqual(changed.status_code, 200)
-        self.assertEqual(self.write(ACCOUNT_LOGIN_MODULE, True, 1).status_code, 409)
-        current = item(self.client.get(ROOT).json(), ACCOUNT_LOGIN_MODULE)
-        self.assertFalse(current["enabled"])
-        self.assertEqual(current["version"], 2)
-
-    def test_host_capability_does_not_override_permissions_or_csrf(self):
+    def test_runtime_status_is_read_only_and_independent_of_legacy_permissions(self):
         self.client.logout()
         self.assertEqual(self.client.get(ROOT).status_code, 401)
         with override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=False, DEBUG=True):
-            self.assertFalse(self.client.get(ROOT).json()["can_manage"])
-            self.assertIn(self.write("telegram_account", True).status_code, [401, 403])
+            self.assertEqual(self.client.get(ROOT).status_code, 200)
+            self.assertFalse(self.client.get("/api/backoffice/session/").json()["can_manage_network_options"])
         self.client.force_login(get_user_model().objects.create_user("not-staff", is_superuser=True))
-        self.assertFalse(self.client.get(ROOT).json()["can_manage"])
-        self.assertEqual(self.write("bark", True).status_code, 403)
-        self.client = APIClient(enforce_csrf_checks=True)
+        self.assertFalse(self.client.get("/api/backoffice/session/").json()["can_manage_network_options"])
         self.client.force_login(self.admin)
-        self.assertEqual(self.write("bark", True).status_code, 403)
-        ModuleSwitch.objects.create(key="settings", enabled=False)
-        report = self.client.get(ROOT)
-        self.assertEqual(report.status_code, 200)
-        self.assertTrue(report.json()["can_manage"])
-        self.assertEqual(self.write("bark", True).status_code, 403)
-        self.assertFalse(NetworkSwitch.objects.exists())
-        session = self.client.get("/api/backoffice/session/").json()
-        saved = self.client.patch(
-            ROOT + "bark/", {"enabled": True, "version": 0}, format="json",
-            HTTP_X_CSRFTOKEN=session["csrf_token"],
-        )
-        self.assertEqual(saved.status_code, 200)
-        self.assertTrue(network_enabled("bark"))
-        self.assertFalse(ModuleSwitch.objects.get(pk="settings").enabled)
+        self.assertTrue(self.client.get("/api/backoffice/session/").json()["can_manage_network_options"])
+        NetworkSwitch.objects.create(pk="telegram", enabled=False, version=2)
+        self.assertTrue(lock_network("telegram"))
+        self.assertTrue(network_enabled("telegram"))
+        self.assertEqual(network_snapshot()["telegram"], (True, 0))
+        response = self.client.get(ROOT)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response["Cache-Control"])
+        body = response.json()
+        self.assertEqual({r["key"] for r in body["services"]}, set(NETWORKS))
+        self.assertCountEqual((worker["key"] for worker in body["workers"]), WORKERS.keys())
+        self.assertEqual(item(body, "telegram")["state"], "waiting")
+        self.assertFalse(body["broadcast_ready"])
+        self.assertFalse(body["recharge_ready"])
+        self.assertEqual(self.client.patch(ROOT, {"enabled": False}, format="json").status_code, 405)
+        self.assertTrue(NetworkSwitch.objects.filter(pk="telegram", enabled=False, version=2).exists())
+        self.assertFalse(LogEntry.objects.filter(user=self.admin).exists())
+        self.assertFalse(OperationLog.objects.filter(resource="settings", status_code=200).exists())
 
-    def test_bad_request_invalid_version_and_conflict_cannot_mutate(self):
+    def test_unknown_or_obsolete_requests_cannot_mutate(self):
         self.assertEqual(self.write("environment", True).status_code, 404)
-        for bad in (1, "true", None):
-            self.assertEqual(self.write("bark", bad).status_code, 400)
-        for bad in (True, -1, "1"):
-            self.assertEqual(self.write("bark", True, bad).status_code, 400)
-        self.assertEqual(self.write("telegram", True).status_code, 400)
-        self.assertEqual(self.write("tron", False, confirm_recharges=False).status_code, 400)
-        self.assertEqual(self.write("bark", True, extra="ignored").status_code, 400)
-        with patch("botcore.network_control.active_recharges", return_value=1):
-            self.assertEqual(self.write("tron", False, confirm_recharges=0).status_code, 409)
+        for bad in (1, "true", None, True, False):
+            with self.subTest(payload=bad):
+                self.assertEqual(self.write("bark", bad).status_code, 404)
+                self.assertEqual(self.write("bark", True, bad).status_code, 404)
         self.assertFalse(NetworkSwitch.objects.exists())
         self.assertFalse(LogEntry.objects.exists())
 
-    def test_pending_counts_are_confirmed_at_commit_and_exclude_cancelled_batches(self):
+    def test_pending_counts_remain_visible_and_exclude_cancelled_batches(self):
         bot = TelegramBot.objects.create(name="合成", enabled=True)
         batch = TelegramBroadcast.objects.create(bot=bot, request_id=uuid4(), telegram_bot_id=1000, text="合成")
         BroadcastDelivery.objects.create(broadcast=batch, chat_id=101)
-        self.assertEqual(self.write("telegram", True, confirm_pending=0).status_code, 409)
+        self.assertEqual(self.write("telegram", True, confirm_pending=0).status_code, 404)
         self.assertEqual(self.client.get(ROOT).json()["pending_messages"], 1)
         batch.cancelled_at = timezone.now()
         batch.save()
-        self.assertEqual(self.write("telegram", True, confirm_pending=1).status_code, 409)
-        self.assertEqual(self.write("telegram", True, confirm_pending=0).status_code, 200)
+        self.assertEqual(self.client.get(ROOT).json()["pending_messages"], 0)
+        self.assertEqual(self.write("telegram", True, confirm_pending=1).status_code, 404)
 
-    def test_failed_audit_rolls_back_and_database_error_never_enables_network(self):
-        with patch.object(LogEntry.objects, "log_actions", side_effect=DatabaseError):
-            self.assertEqual(self.write("tron", True).status_code, 503)
-        self.assertFalse(NetworkSwitch.objects.exists())
+    def test_database_errors_block_requests_and_report_storage_failure(self):
         with patch.dict(os.environ, ENABLE_TRON_NETWORK="1"), patch.object(
-            NetworkSwitch.objects, "filter", side_effect=DatabaseError,
+            ModuleSwitch.objects, "filter", side_effect=DatabaseError,
         ):
             self.assertFalse(network_enabled("tron"))
+        with patch.object(ModuleSwitch.objects, "in_bulk", side_effect=DatabaseError) as fetch:
             self.assertIsNone(request_generation("tron"))
+            fetch.assert_called_once()
+            fetch.reset_mock()
             self.assertEqual(self.client.get(ROOT).status_code, 503)
+            fetch.assert_called_once()
         self.assertFalse(network_enabled("unregistered"))
 
     def test_strict_network_read_preserves_temporary_database_errors(self):
-        with patch.object(NetworkSwitch.objects, "filter", side_effect=DatabaseError("temporary")):
+        with patch.object(ModuleSwitch.objects, "filter", side_effect=DatabaseError("temporary")):
             self.assertFalse(network_enabled("tron"))
             with self.assertRaises(DatabaseError):
                 network_enabled_strict("tron")
 
     def test_on_demand_status_rejects_late_completions_and_clears_obsolete_times(self):
-        self.write("usdt_price", True)
         before = generation("usdt_price")
         pulse("usdt_price", generation=before)
         self.assertIsNotNone(item(self.client.get(ROOT).json(), "usdt_price")["last_success_at"])
-        self.write("usdt_price", False, 1)
-        body = self.write("usdt_price", True, 2).json()
+        ModuleSwitch.objects.create(key="usdt_price", enabled=True, version=2)
+        body = self.client.get(ROOT).json()
         self.assertIsNone(item(body, "usdt_price")["last_success_at"])
         pulse("usdt_price", generation=before)
         pulse("usdt_price", state="error", reason="request_failed")
@@ -178,13 +124,11 @@ class NetworkControlTests(TestCase):
         self.assertEqual(current["state"], "error")
         self.assertIsNone(current["last_success_at"])
         self.assertIsNotNone(current["last_error_at"])
-        self.write("usdt_price", False, 3)
-        self.write("usdt_price", True, 4)
+        ModuleSwitch.objects.filter(pk="usdt_price").update(version=4)
         pulse("usdt_price")
         self.assertIsNone(item(self.client.get(ROOT).json(), "usdt_price")["last_error_at"])
 
     def test_heartbeat_is_observed_not_assumed_and_distinct_from_authorization(self):
-        self.write("telegram", True, confirm_pending=0)
         pulse("run_bot")
         pulse("process_private_messages")
         self.assertTrue(broadcast_ready())
@@ -198,12 +142,11 @@ class NetworkControlTests(TestCase):
         self.assertEqual(row["state"], "error")
         pulse(worker)
         self.assertTrue(broadcast_ready())
-        self.write("telegram", False, 1)
-        self.write("telegram", True, 2, confirm_pending=0)
+        self.assertTrue(set_module("telegram", enabled=False, version=0))
+        self.assertTrue(set_module("telegram", enabled=True, version=1))
         self.assertFalse(broadcast_ready())
 
     def test_recharge_pause_precedes_redis_even_with_old_menu_snapshot(self):
-        NetworkSwitch.objects.create(key="tron", enabled=True)
         for key in ("tron", "commerce", "recharge"):
             with self.subTest(module=key), module_snapshot(), patch("botcore.tron.redis_store.get_tron_store") as store:
                 row = ModuleSwitch.objects.create(key=key, enabled=False)
@@ -215,9 +158,8 @@ class NetworkControlTests(TestCase):
                 store.assert_not_called()
 
     def test_polling_alone_does_not_wait_for_closed_queues_or_reuse_old_beats(self):
-        self.assertEqual(self.write("telegram", True, confirm_pending=0).status_code, 200)
         name = "process_private_messages"
-        for key in ("tron", "price_888", "broadcasts", "subscriptions"):
+        for key in ("tron", "price_888", "broadcasts", "subscriptions", "bark", "private_notices"):
             self.assertTrue(set_module(key, enabled=False, version=0))
         pulse("run_bot")
         pulse(name)
@@ -257,21 +199,19 @@ class NetworkControlTests(TestCase):
         for worker in (name, "run_bot"):
             self.assertEqual(item(report, worker, "workers")["state"], "stopped")
 
-    def test_disabled_network_revokes_a_fresh_running_worker_state(self):
-        self.assertEqual(self.write("telegram", True, confirm_pending=0).status_code, 200)
+    def test_disabled_module_revokes_a_fresh_running_worker_state(self):
         pulse("run_bot")
         pulse("process_private_messages")
         report = self.client.get(ROOT).json()
         self.assertEqual(item(report, "process_private_messages", "workers")["state"], "running")
 
-        self.assertEqual(self.write("telegram", False, 1).status_code, 200)
+        self.assertTrue(set_module("telegram", enabled=False, version=0))
         report = self.client.get(ROOT).json()
         worker = item(report, "process_private_messages", "workers")
         self.assertEqual(worker["state"], "stopped")
-        self.assertEqual(worker["detail"], "所需网络许可已关闭")
+        self.assertIn("模块管理", worker["detail"])
 
     def test_retiring_broadcast_does_not_overwrite_current_support_progress(self):
-        NetworkSwitch.objects.create(key="telegram", enabled=True)
         self.assertTrue(set_module("broadcasts", enabled=False, version=0))
         command, delivery, stop = PrivateWorker(), Mock(return_value={}), Event()
         self.assertTrue(command._tick(delivery, "relay", stop, show_empty=False))
@@ -286,7 +226,6 @@ class NetworkControlTests(TestCase):
         self.assertTrue(broadcast_ready())
 
     def test_broadcast_check_does_not_accept_new_support_heartbeat_after_disable(self):
-        NetworkSwitch.objects.create(key="telegram", enabled=True)
         switched = False
 
         def switch_during_read(name):
@@ -302,7 +241,6 @@ class NetworkControlTests(TestCase):
         self.assertTrue(switched)
 
     def test_relaunch_invalidates_broadcast_until_the_new_worker_reports_progress(self):
-        self.write("telegram", True, confirm_pending=0)
         name = "process_private_messages"
         pulse(name)
         self.assertTrue(broadcast_ready())
@@ -341,7 +279,6 @@ class NetworkControlTests(TestCase):
             self.assertFalse(broadcast_ready())
 
     def test_failed_start_marker_prevents_launch_and_revokes_previous_readiness(self):
-        self.write("telegram", True, confirm_pending=0)
         name = "process_private_messages"
         pulse(name)
         pool = supervisor.WorkerPool(Mock(), local_launcher=False, verbosity=1)
@@ -356,20 +293,19 @@ class NetworkControlTests(TestCase):
 
     def test_personal_bark_status_independent_of_secretary_module(self):
         ModuleSwitch.objects.create(key="private_notices", enabled=False)
-        self.write("bark", True)
         pulse("deliver_bark_notifications")
         response = self.client.get("/api/bark/runtime-status/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {
-            "network_enabled": True, "account_network_enabled": False,
+            "network_enabled": True, "account_network_enabled": True,
             "worker_running": True, "listener_running": False,
         })
         self.assertEqual(self.client.get("/api/private-notices/overview/").status_code, 403)
-        self.write("bark", False, 1)
-        self.assertFalse(self.client.get("/api/bark/runtime-status/").json()["worker_running"])
+        self.assertTrue(set_module("bark", enabled=False, version=0))
+        self.assertEqual(self.client.get("/api/bark/runtime-status/").status_code, 403)
 
     def test_optional_freeze_workers_wait_for_configuration_without_degrading_tron(self):
-        self.write("tron", True)
+        self.assertTrue(set_module("accounts", enabled=False, version=0))
         response = self.client.get(ROOT)
         self.assertEqual(response.status_code, 200)
         pending = item(response.json(), "freeze_pending", "workers")
@@ -377,14 +313,14 @@ class NetworkControlTests(TestCase):
         self.assertEqual(pending["state"], "waiting")
         self.assertIn("交易池", pending["detail"])
         self.assertEqual(sources["state"], "waiting")
-        self.assertIn("个人账号网络", sources["detail"])
+        self.assertIn("Telegram 账号", sources["detail"])
         self.assertEqual(item(response.json(), "tron")["state"], "waiting")
 
     def test_disabled_modules_exclude_late_heartbeats_and_reopen_requires_fresh_progress(self):
         NetworkSwitch.objects.bulk_create([
             NetworkSwitch(key=key, enabled=True) for key in ("telegram_account", "tron", "bark", "private_notice")
         ])
-        self.enterContext(patch("botcore.network_control.pending_url", return_value="https://node.invalid"))
+        self.enterContext(patch("botcore.runtime_status.pending_url", return_value="https://node.invalid"))
         self.enterContext(patch("botcore.tron.redis_store.get_tron_store", return_value=MemoryTronStore()))
         cases = {
             "accounts": ("bark_listener", "freeze_sentinel"),
@@ -441,7 +377,7 @@ class NetworkControlTests(TestCase):
             self.assertIsNone(item(report, network)["last_error_at"])
         with (
             patch.object(supervisor, "pending_url", return_value="https://node.invalid"),
-            patch("botcore.network_control.pending_url", return_value="https://node.invalid"),
+            patch("botcore.runtime_status.pending_url", return_value="https://node.invalid"),
         ):
             self.assertIn(name, supervisor.worker_commands())
             pulse(name)
@@ -449,7 +385,7 @@ class NetworkControlTests(TestCase):
         self.assertTrue(set_module("accounts", enabled=True, version=1))
         self.assertIn(name, supervisor.worker_commands())
         self.assertEqual(item(self.client.get(ROOT).json(), name, "workers")["state"], "stale")
-        self.assertEqual(self.write("tron", False, 1, confirm_recharges=0).status_code, 200)
+        self.assertEqual(self.write("tron", False, 1, confirm_recharges=0).status_code, 404)
         for task in (name, "freeze_sentinel", "bark_monitor"):
             pulse(task)
         report = self.client.get(ROOT).json()
@@ -458,22 +394,27 @@ class NetworkControlTests(TestCase):
 
 
 @override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=True)
-class NetworkConcurrencyTests(TransactionTestCase):
-    def test_competing_first_writers_never_lose_a_committed_version(self):
+class RetiredNetworkConcurrencyTests(TransactionTestCase):
+    def test_concurrent_legacy_writers_cannot_recreate_a_disabled_state(self):
         clients = [APIClient(), APIClient()]
         for i, client in enumerate(clients):
             client.force_login(get_user_model().objects.create_superuser(f"operator-{i}"))
         barrier = Barrier(2, timeout=15)
 
-        def write(client):
+        def write(client, enabled):
             try:
                 barrier.wait()
-                return client.patch(ROOT + "bark/", {"enabled": True, "version": 0}, format="json").status_code
+                return client.patch(
+                    "/api/network-controls/bark/", {"enabled": enabled, "version": 0}, format="json",
+                ).status_code
             finally:
                 connections.close_all()
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            statuses = sorted(pool.map(write, clients))
-        self.assertIn(statuses, ([200, 409], [200, 503]))
-        self.assertEqual(NetworkSwitch.objects.get(pk="bark").version, 1)
-        self.assertEqual(LogEntry.objects.count(), 1)
+            for enabled in (False, True):
+                with self.subTest(enabled=enabled):
+                    statuses = list(pool.map(write, clients, (enabled, enabled)))
+                    self.assertEqual(statuses, [404, 404])
+                    self.assertFalse(ModuleSwitch.objects.exists())
+                    self.assertFalse(NetworkSwitch.objects.exists())
+                    self.assertFalse(LogEntry.objects.exists())

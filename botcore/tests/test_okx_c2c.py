@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from django.test import SimpleTestCase, TestCase
 
-from botcore.models import NetworkHeartbeat, NetworkSwitch
+from botcore.models import NetworkHeartbeat, ModuleSwitch
 from botcore.services import okx_c2c as c2c
 
 
@@ -123,14 +123,14 @@ class OkxC2CTests(SimpleTestCase):
         self.open.assert_called_once()
 
 
-class OkxNetworkSwitchTests(TestCase):
+class OkxModuleAvailabilityTests(TestCase):
     def test_disabled_override_beats_environment_and_rechecks_cached_books(self):
         with (
             patch.dict(os.environ, ENABLE_USDT_PRICE_NETWORK="1"),
             patch.object(c2c, "_markets", {"buy": c2c._Market("sell")}),
             patch.object(c2c, "urlopen", return_value=response([offer()])) as fetch,
         ):
-            switch = NetworkSwitch.objects.create(key="usdt_price", enabled=False)
+            switch = ModuleSwitch.objects.create(key="usdt_price", enabled=False)
             with self.assertRaises(c2c.PriceDisabled):
                 c2c.get_book("buy")
             fetch.assert_not_called()
@@ -144,12 +144,12 @@ class OkxNetworkSwitchTests(TestCase):
             fetch.assert_called_once()
 
     def test_late_failure_cannot_block_the_new_generation(self):
-        switch = NetworkSwitch.objects.create(key="usdt_price", enabled=True)
+        switch = ModuleSwitch.objects.create(key="usdt_price", enabled=True)
 
         def reply(*args, **kwargs):
             if fetch.call_count == 1:
-                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
-                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
+                ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+                ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
                 raise TimeoutError
             return response([offer()])
 

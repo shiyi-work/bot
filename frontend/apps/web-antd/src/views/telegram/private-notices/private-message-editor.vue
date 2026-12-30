@@ -17,11 +17,8 @@ import {
   sendPrivateMessageApi,
 } from '#/api/private-message';
 
-import NetworkReadiness from '../components/network-readiness.vue';
-import {
-  TELEGRAM_TEXT_LIMIT,
-  telegramTextLength,
-} from '../telegram-text';
+import TaskReadiness from '../components/task-readiness.vue';
+import { TELEGRAM_TEXT_LIMIT, telegramTextLength } from '../telegram-text';
 
 const props = defineProps<{ bot: TelegramBot; recipient: EntityOption }>();
 const emit = defineEmits<{ locked: [state: boolean]; refresh: [] }>();
@@ -158,7 +155,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="mt-5">
-    <NetworkReadiness
+    <TaskReadiness
       class="mb-3"
       service="broadcast"
       @blocked="blocked = $event"

@@ -14,7 +14,7 @@ from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from telethon import errors, functions, types
 
-from botcore.models import ModuleSwitch, NetworkSwitch, TelegramLoginAccount
+from botcore.models import ModuleSwitch, TelegramLoginAccount
 from botcore.services import telegram_accounts, testnet_faucet
 
 
@@ -118,7 +118,8 @@ class TestnetFaucetCommandTests(TestCase):
         self.assertEqual(result, {"status": "blocked", "reason": "account"})
         self.prepare.assert_not_called()
 
-    def test_disabled_account_network(self):
+    def test_account_module_suspend_also_blocks_preflight(self):
+        ModuleSwitch.objects.create(key="accounts", enabled=False)
         with patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="0"):
             self.assertEqual(self.request(send=True)["status"], "blocked")
             self.assertEqual(self.request("--cooldown-key"), {"status": "blocked", "reason": "network_disabled"})
@@ -142,13 +143,13 @@ class TestnetFaucetCommandTests(TestCase):
         self.client_stub.disconnect.assert_awaited_once()
 
     def test_runtime_network_overrides_environment_and_is_rechecked_before_send(self):
-        setting = NetworkSwitch.objects.create(key="telegram_account", enabled=True, version=1)
+        setting = ModuleSwitch.objects.create(key="accounts", enabled=True, version=1)
         with patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="0"):
             self.assertEqual(self.request(), {"status": "ready"})
         self.prepare.assert_not_called()
 
         async def disable(*args):
-            await NetworkSwitch.objects.filter(pk=setting.pk).aupdate(enabled=False, version=2)
+            await ModuleSwitch.objects.filter(pk=setting.pk).aupdate(enabled=False, version=2)
             return self.group
 
         self.client_stub.get_entity.side_effect = disable
@@ -172,7 +173,7 @@ class TestnetFaucetCommandTests(TestCase):
 
     def test_network_off_during_connect_prevents_identity_and_group_requests(self):
         async def disable():
-            await NetworkSwitch.objects.acreate(key="telegram_account", enabled=False)
+            await ModuleSwitch.objects.acreate(key="accounts", enabled=False)
 
         self.client_stub.connect.side_effect = disable
         self.assertEqual(self.request("--send"), {"status": "blocked", "reason": "network_disabled"})

@@ -12,7 +12,7 @@ import { getRechargeBotsApi } from '#/api/commerce-recharges';
 import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
-import NetworkReadiness from '../components/network-readiness.vue';
+import TaskReadiness from '../components/task-readiness.vue';
 import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 import CdkRechargeManager from './cdk-recharge-manager.vue';
@@ -99,7 +99,7 @@ watch(
     />
     <template v-else>
       <Card class="mb-5">
-        <NetworkReadiness class="mb-3" service="recharge" />
+        <TaskReadiness class="mb-3" service="recharge" />
         <div class="management-toolbar">
           <div class="management-toolbar-actions">
             <h2 class="mr-2 text-base font-semibold">机器人</h2>

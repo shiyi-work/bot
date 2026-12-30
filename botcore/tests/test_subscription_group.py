@@ -16,7 +16,7 @@ from botcore.bot.transport import (
 )
 from botcore.crypto import encrypt_text
 from botcore.models import (
-    ModuleSwitch, NetworkSwitch, ShopAccount, ShopOrder, ShopProduct,
+    ModuleSwitch, ShopAccount, ShopOrder, ShopProduct,
     TelegramBot, TelegramBotGroup, TelegramGroup, TelegramUser,
 )
 from botcore.subscriptions.group_models import (
@@ -41,7 +41,7 @@ class GroupFixtures(TestCase):
         self.now = timezone.now()
         self.enterContext(patch("django.utils.timezone.now", side_effect=lambda: self.now))
         self.admin = get_user_model().objects.create_user("groupadmin", is_staff=True, is_superuser=True)
-        self.network = NetworkSwitch.objects.create(pk="telegram", enabled=True)
+        self.network = ModuleSwitch.objects.create(pk="telegram", enabled=True)
         self.group = TelegramGroup.objects.create(
             telegram_id=-9007199254740993, group_type="supergroup", title="内部测试群",
         )
@@ -446,7 +446,7 @@ class GroupDeliveryTests(GroupFixtures):
         self.tick()
         self.network.enabled = True
         self.network.save()
-        for key in ("subscriptions", "commerce", "telegram"):
+        for key in ("subscriptions", "commerce"):
             ModuleSwitch.objects.create(pk=key, enabled=False)
             self.tick()
             ModuleSwitch.objects.filter(pk=key).delete()

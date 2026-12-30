@@ -14,7 +14,7 @@ from telethon import events, types
 from telethon.extensions.binaryreader import BinaryReader
 
 from botcore.models import (
-    BarkBinding, BarkPersonalNotice, BotSettings, NetworkHeartbeat, NetworkSwitch, TelegramBot, TelegramLoginAccount,
+    BarkBinding, BarkPersonalNotice, BotSettings, NetworkHeartbeat, ModuleSwitch, TelegramBot, TelegramLoginAccount,
     TelegramUser,
 )
 from botcore.runtime_logging import RuntimeWarningLimiter
@@ -132,10 +132,12 @@ class BarkIncomingTests(TransactionTestCase):
         self.assertNotIn("private-data", str(self.emit.call_args_list))
 
     def test_network_flags_account_states_and_device_opt_in(self):
-        for flag in ["ENABLE_BARK_NETWORK", "ENABLE_TELEGRAM_ACCOUNT_NETWORK"]:
-            with patch.dict(os.environ, {flag: "0"}):
+        for key in ["bark", "accounts"]:
+            row = ModuleSwitch.objects.create(key=key, enabled=False)
+            with self.subTest(module=key):
                 self.assertEqual(async_to_sync(incoming._targets)(), (set(), "network_disabled"))
                 self.listen()
+            row.delete()
         for status in TelegramLoginAccount.Status:
             if status != TelegramLoginAccount.Status.LOGGED_IN:
                 TelegramLoginAccount.objects.filter(pk=self.account.pk).update(status=status)
@@ -167,7 +169,7 @@ class BarkIncomingTests(TransactionTestCase):
 
     def test_network_revoked_during_connect_prevents_the_next_call(self):
         async def disable():
-            await NetworkSwitch.objects.acreate(key="telegram_account", enabled=False)
+            await ModuleSwitch.objects.acreate(key="accounts", enabled=False)
 
         self.client.connect.side_effect = disable
         self.listen()
@@ -181,8 +183,8 @@ class BarkIncomingTests(TransactionTestCase):
         old = targets.pop()
 
         async def reenable(handler):
-            await NetworkSwitch.objects.acreate(key="telegram_account", enabled=False)
-            await NetworkSwitch.objects.filter(pk="telegram_account").aupdate(enabled=True, version=2)
+            await ModuleSwitch.objects.acreate(key="accounts", enabled=False)
+            await ModuleSwitch.objects.filter(pk="accounts").aupdate(enabled=True, version=2)
             await handler(_event(sender=None))
             await handler(_event())
 
@@ -238,7 +240,7 @@ class BarkIncomingTests(TransactionTestCase):
 
     def test_listener_hot_start_pause_resume_and_actual_connected_heartbeat(self):
         stop = Event()
-        switch = NetworkSwitch.objects.create(key="telegram_account", enabled=False)
+        switch = ModuleSwitch.objects.create(key="accounts", enabled=False)
 
         async def connected(handler):
             await asyncio.Event().wait()
@@ -252,13 +254,13 @@ class BarkIncomingTests(TransactionTestCase):
             try:
                 await until("waiting", "network_disabled")
                 self.client.connect.assert_not_awaited()
-                await NetworkSwitch.objects.filter(pk=switch.pk).aupdate(enabled=True, version=2)
+                await ModuleSwitch.objects.filter(pk=switch.pk).aupdate(enabled=True, version=2)
                 await until("running")
                 self.client.set_receive_updates.assert_awaited_once_with(True)
-                await NetworkSwitch.objects.filter(pk=switch.pk).aupdate(enabled=False, version=3)
+                await ModuleSwitch.objects.filter(pk=switch.pk).aupdate(enabled=False, version=3)
                 await until("waiting", "network_disabled")
                 self.client.disconnect.assert_awaited_once()
-                await NetworkSwitch.objects.filter(pk=switch.pk).aupdate(enabled=True, version=4)
+                await ModuleSwitch.objects.filter(pk=switch.pk).aupdate(enabled=True, version=4)
                 await until("running")
             finally:
                 stop.set()

@@ -11,6 +11,7 @@ from unittest import skipUnless
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase, override_settings
+from django.urls import resolve
 
 
 @skipUnless(find_spec("whitenoise"), "静态站点测试需要托管镜像使用的 WhiteNoise。")
@@ -37,6 +38,12 @@ class AssetContinuityTests(SimpleTestCase):
     def missing(environ, start_response):
         start_response("404 Not Found", [])
         return [b"django"]
+
+    def test_preload_resolves_health_route_without_dispatching_or_reading_database(self):
+        with patch("django.urls.resolve", wraps=resolve) as lookup:
+            self.build()
+        lookup.assert_any_call("/deployment-health/", urlconf="bot_deploy.operator")
+        self.django.assert_not_called()
 
     def build(self, previous="2.6.7"):
         with (

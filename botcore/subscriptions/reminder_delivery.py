@@ -18,7 +18,6 @@ from botcore.bot.transport import (
 from botcore.commerce.models import ShopOrder
 from botcore.models import TelegramBot, TelegramBotUser
 from botcore.modules import module_revision
-from botcore.network import network_snapshot
 from botcore.subscriptions import terms
 from botcore.subscriptions.reminder_models import ReminderDelivery, ReminderPlan
 from botcore.subscriptions.reminders import (
@@ -44,9 +43,7 @@ def reset_reminder_scheduler() -> None:
 
 
 def _revision():
-    enabled, version = network_snapshot()["telegram"]
-    modules = module_revision("telegram", "subscriptions")
-    return (version, modules) if enabled and modules else None
+    return module_revision("telegram", "subscriptions")
 
 
 def _continuous(start: datetime, end: datetime) -> bool:

@@ -100,6 +100,11 @@ class ModuleAccessMiddleware(MiddlewareMixin):
             disabled = request_disabled_modules(request)
             if not module or module not in disabled:
                 return None
+            # 先撤销再恢复，避免与工作进程抢占待发群发。原有员工权限和单发限制仍由业务层校验。
+            if (name, request.method) in {
+                ("broadcast-pending", "GET"), ("broadcast-pending", "HEAD"), ("broadcast-cancel", "POST"),
+            }:
+                return None
         except DatabaseError:
             response = JsonResponse({
                 "detail": "暂时无法读取模块设置，请稍后刷新重试。", "code": "module_unavailable",

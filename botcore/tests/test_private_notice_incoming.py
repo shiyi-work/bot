@@ -150,7 +150,7 @@ class IncomingTests(TestCase):
         self.transport.telegram_bot_id = 777
         self.connect(owner=self.peer)
         self.assertEqual(PrivateConnection.objects.count(), 1)
-        with patch.dict(os.environ, ENABLE_PRIVATE_NOTICE_NETWORK="0"):
+        with patch("botcore.private_notices.incoming.network_enabled", return_value=False):
             self.process(self.event())
         self.assertFalse(PrivateDelivery.objects.exists())
 

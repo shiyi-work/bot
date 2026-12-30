@@ -18,8 +18,6 @@ const request = vi.hoisted(() => vi.fn());
 const allowed = shallowRef(true);
 const enabledModule = shallowRef(true);
 const settingsAccess = shallowRef(false);
-const live = vi.hoisted(() => vi.fn());
-vi.mock('#/api/network-control', () => ({ getNetworkControlsApi: live }));
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/store', () => ({
   useAuthStore: () => ({
@@ -86,7 +84,6 @@ afterEach(() => {
   unmount();
   enabledModule.value = true;
   settingsAccess.value = false;
-  live.mockReset();
   request.mockReset();
   document.body.replaceChildren();
 });
@@ -118,8 +115,8 @@ it(
   async () => {
     request.mockResolvedValue(directory([], false));
     mount();
-    await vi.waitFor(() => expect(body()).toContain('AWS 网络调用已关闭'));
-    expect(body()).toContain('运行设置 → 网络调用');
+    await vi.waitFor(() => expect(body()).toContain('还没有 AWS 账号'));
+    expect(body()).not.toContain('网络调用');
     expect(body()).not.toContain('ENABLE_AWS_LIGHTSAIL_NETWORK');
     expect(
       document.querySelector('a[href="/admin/settings?tab=network"]'),
@@ -140,78 +137,54 @@ it(
   },
 );
 
-it('网络许可变化时刷新当前实例入口，关闭后立即撤下实例操作', async () => {
+it('仅根据账号启用状态、区域和权限加载实例，不再请求旧网络开关', async () => {
   settingsAccess.value = true;
   request
-    .mockResolvedValueOnce(directory([account], false))
+    .mockResolvedValueOnce(directory([account]))
     .mockResolvedValueOnce(list(instance));
-  live
-    .mockResolvedValueOnce({
-      networks: [{ key: 'aws_lightsail', enabled: true }],
-    })
-    .mockResolvedValue({
-      networks: [{ key: 'aws_lightsail', enabled: false }],
-    });
-  const visibility = vi
-    .spyOn(document, 'visibilityState', 'get')
-    .mockReturnValue('visible');
-  try {
-    mount();
-    await vi.waitFor(() => expect(body()).toContain(instance.name));
-    visibility.mockReturnValue('hidden');
-    document.dispatchEvent(new Event('visibilitychange'));
-    visibility.mockReturnValue('visible');
-    document.dispatchEvent(new Event('visibilitychange'));
-    await vi.waitFor(() => expect(body()).toContain('AWS 网络调用已关闭'));
-    expect(
-      document.querySelector('a[href="/admin/settings?tab=network"]'),
-    ).not.toBeNull();
-    expect(button('重启')).toBeUndefined();
-    expect(request).toHaveBeenCalledTimes(2);
-    expect(writes()).toHaveLength(0);
-  } finally {
-    visibility.mockRestore();
-  }
+  mount();
+  await vi.waitFor(() => expect(body()).toContain(instance.name));
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(writes()).toHaveLength(0);
+  enabledModule.value = false;
+  await nextTick();
+  expect(button('重启')).toBeUndefined();
 });
 
-it(
-  '禁网时也能添加账号，验证密钥对，保存后不再回显',
-  { timeout: 15_000 },
-  async () => {
-    request
-      .mockResolvedValueOnce(directory([], false))
-      .mockResolvedValueOnce({ data: account })
-      .mockResolvedValueOnce(directory([account], false));
-    mount();
-    await click('添加账号');
-    await input('账号名称', account.name);
-    await input('Access Key ID', accessKey);
-    await click('保存账号');
-    expect(body()).toContain('请同时填写');
-    await input('Secret Access Key', secretKey);
-    await click('保存账号');
-    expect(writes()[0]?.[0]).toMatchObject({
-      url: path,
-      method: 'POST',
-      data: {
-        name: account.name,
-        access_key_id: accessKey,
-        secret_access_key: secretKey,
-        region: 'ap-southeast-1',
-        enabled: true,
-      },
-    });
-    await click('编辑账号');
-    for (const key of ['Access Key ID', 'Secret Access Key']) {
-      expect(
-        document.querySelector<HTMLInputElement>(`[aria-label="${key}"]`)
-          ?.value,
-      ).toBe('');
-    }
-    expect(body()).not.toContain(secretKey);
-    expect(request).toHaveBeenCalledTimes(3);
-  },
-);
+it('添加账号，验证密钥对，保存后不再回显', { timeout: 15_000 }, async () => {
+  request
+    .mockResolvedValueOnce(directory([], false))
+    .mockResolvedValueOnce({ data: account })
+    .mockResolvedValueOnce(directory([account]))
+    .mockResolvedValueOnce(list(instance));
+  mount();
+  await click('添加账号');
+  await input('账号名称', account.name);
+  await input('Access Key ID', accessKey);
+  await click('保存账号');
+  expect(body()).toContain('请同时填写');
+  await input('Secret Access Key', secretKey);
+  await click('保存账号');
+  expect(writes()[0]?.[0]).toMatchObject({
+    url: path,
+    method: 'POST',
+    data: {
+      name: account.name,
+      access_key_id: accessKey,
+      secret_access_key: secretKey,
+      region: 'ap-southeast-1',
+      enabled: true,
+    },
+  });
+  await click('编辑账号');
+  for (const key of ['Access Key ID', 'Secret Access Key']) {
+    expect(
+      document.querySelector<HTMLInputElement>(`[aria-label="${key}"]`)?.value,
+    ).toBe('');
+  }
+  expect(body()).not.toContain(secretKey);
+  expect(request).toHaveBeenCalledTimes(4);
+});
 
 it(
   '保留原密钥，编辑只发送变化项和原版本，停用的账号无法请求 AWS',
@@ -246,7 +219,7 @@ it(
   { timeout: 15_000 },
   async () => {
     request
-      .mockResolvedValueOnce(directory([account], false))
+      .mockResolvedValueOnce(directory([{ ...account, enabled: false }]))
       .mockResolvedValueOnce({ data: null })
       .mockResolvedValueOnce(directory([]));
     mount();

@@ -41,14 +41,14 @@ class DeliveryError(Exception):
 
 
 def bark_worker_enabled() -> bool:
-    """返回 Bark 个人通知 worker 使用的独立网络开关。"""
+    """读取个人 Bark 通知的模块状态。"""
     return network_permitted("bark")
 
 
 def network_enabled(channel: str = "") -> bool:
-    """绑定、入队和最终投递均检查本渠道的网络开关。
+    """绑定、入队和最终投递均复查业务模块。
 
-    Bark 秘书模式渠道还要求独立的 Bark 网络开关，其它渠道只检查总开关。
+    秘书模式的 Bark 渠道同时受私聊通知和 Bark 通知模块约束。
     """
     return network_permitted("private_notice") and (
         channel != "bark" or bark_worker_enabled()
@@ -135,7 +135,7 @@ def _post(
     _require_network("private_notice" if pushplus else "webhook")
     with closing(HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=_TIMEOUT)) as client:
         # HTTPSConnection 的实际 DNS、TCP 和 TLS 建连发生在 connect/request 阶段。
-        # 先显式完成建连，再在请求前复核授权和网络许可，避免握手期间沿用旧目标。
+        # 先显式完成建连，再在请求前复核授权和模块状态，避免握手期间沿用旧目标。
         client.connect()
         _require_network("private_notice" if pushplus else "webhook")
         if not pushplus and target is not None:

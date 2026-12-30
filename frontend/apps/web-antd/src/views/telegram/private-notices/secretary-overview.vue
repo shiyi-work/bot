@@ -5,13 +5,12 @@ import type { PrivateNoticeChannel } from '#/api/private-notices';
 
 import { computed, shallowRef } from 'vue';
 
-import { Alert, Button, Card, Empty, Table, Tag } from 'ant-design-vue';
+import { Alert, Button, Card, Empty, Table } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
 import { getPrivateNoticeOverviewApi } from '#/api/private-notices';
 import { useAuthStore } from '#/store';
 
-import NetworkSettingsLink from '../components/network-settings-link.vue';
 import { useLiveStatus } from '../use-live-status';
 
 const channelNames: Record<PrivateNoticeChannel['channel'], string> = {
@@ -71,14 +70,6 @@ const failed = computed(() => overview.value === null);
             <dd>{{ overview.subscribers }}</dd>
           </div>
           <div>
-            <dt>第三方网络开关</dt>
-            <dd>
-              <Tag :color="overview.network_enabled ? 'blue' : 'default'">
-                {{ overview.network_enabled ? '已开启' : '已关闭' }}
-              </Tag>
-            </dd>
-          </div>
-          <div>
             <dt>最近成功投递（近 7 天）</dt>
             <dd>
               <time
@@ -124,12 +115,11 @@ const failed = computed(() => overview.value === null);
     <Card class="mt-5" title="如何启用秘书模式通知">
       <ol class="list-decimal space-y-3 pl-5 leading-relaxed">
         <li>
-          管理员在 @BotFather 中为机器人开启 Secretary Mode，再到
-          <NetworkSettingsLink /> 开启 Telegram 机器人和秘书模式第三方通知，
-          确认轮询及投递任务正在运行。上方开关仅反映第三方网络设置。
+          管理员在 @BotFather 中为机器人开启 Secretary
+          Mode，确认机器人轮询及通知投递任务正在运行。
         </li>
         <li>
-          通过 Bark 接收时，还需开启 Bark 网络。邮件和 Webhook
+          通过 Bark 接收时请先绑定设备。邮件和 Webhook
           需由管理员在运行设置中配置接收目标，并向用户单独提供绑定码。
         </li>
         <li>

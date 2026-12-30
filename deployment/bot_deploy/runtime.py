@@ -7,23 +7,31 @@ import signal
 import socket
 import subprocess
 import sys
-from contextlib import suppress
+from collections.abc import Callable
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from time import monotonic, sleep
-from urllib.request import ProxyHandler, build_opener
+from urllib.parse import urlsplit
 
 HEALTH_URL = "http://127.0.0.1:2000/deployment-health/"
 WEB_ADDRESS = ("0.0.0.0", 2000)
 WEB_WORKERS = 2
+# 冷启动和候选都要先在 Gunicorn 主进程预加载 Django；放行后的复核无需重新预加载。
+WEB_START_SECONDS = 120
+WEB_CONFIRM_SECONDS = 30
 WORKER_RETRY_SECONDS = 15
 NETWORK_SUPERVISOR = "supervise_network_workers"
 
 
 class RuntimeFailure(Exception):
     """A runtime step failed with a message safe for the operator."""
+
+
+class ShutdownRequested(Exception):
+    """让监督进程按原有退出流程清理进程组，重启时按日志恢复未完成的切换。"""
 
 
 class MigrationMode(Enum):
@@ -47,10 +55,49 @@ def _signal_group(process: subprocess.Popen, sig: signal.Signals) -> None:
             os.killpg(process.pid, sig)
 
 
-def health() -> str | None:
+class _HealthSocket(socket.socket):
+    """HTTP 头和正文的每次读取共用一个截止时间，间歇到达的数据不能续期。"""
+
+    def __init__(self, deadline: float, stopping: Callable[[], bool] | None):
+        super().__init__()
+        self.deadline = deadline
+        self.stopping = stopping
+
+    def arm(self) -> None:
+        if self.stopping and self.stopping():
+            raise ShutdownRequested
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        self.settimeout(min(0.25, remaining))
+
+    def recv_into(self, *args, **kwargs):
+        # 在 SocketIO 标记读取失败前检查停机，仍有时间则继续等同一响应。
+        while True:
+            self.arm()
+            try:
+                return super().recv_into(*args, **kwargs)
+            except TimeoutError:
+                continue
+
+
+def health(*, deadline: float | None = None, stopping: Callable[[], bool] | None = None) -> str | None:
+    limit = monotonic() + 2
+    target = urlsplit(HEALTH_URL)
     try:
-        with build_opener(ProxyHandler({})).open(HEALTH_URL, timeout=2) as response:
-            result = json.load(response)
+        with (
+            _HealthSocket(limit if deadline is None else min(deadline, limit), stopping) as probe,
+            closing(HTTPConnection(target.netloc)) as client,
+        ):
+            probe.arm()
+            probe.connect((client.host, client.port))
+            client.sock = probe
+            probe.arm()
+            client.request("GET", target.path, headers={"Connection": "close"})
+            with client.getresponse() as response:
+                if response.status != 200:
+                    return None
+                result = json.load(response)
             if isinstance(result, dict) and result.get("status") == "ok" and isinstance(result.get("version"), str):
                 return result["version"]
     except (HTTPException, OSError, ValueError):
@@ -71,10 +118,16 @@ class _Candidate:
             and not select.select(self.workers, [], [], 0)[0]
         )
 
-    def wait_ready(self) -> bool:
+    def wait_ready(self, stopping: Callable[[], bool]) -> bool:
         self.gate.settimeout(0.25)
-        deadline = monotonic() + 30
+        deadline = monotonic() + WEB_START_SECONDS
         while self.master.poll() is None and monotonic() < deadline:
+            if stopping():
+                raise ShutdownRequested
+            if len(self.workers) == WEB_WORKERS:
+                return self.ready()
+            if self.workers and select.select(self.workers, [], [], 0)[0]:
+                return False
             try:
                 data, fds, _, _ = socket.recv_fds(self.gate, 1, 1)
             except TimeoutError:
@@ -84,8 +137,6 @@ class _Candidate:
                     os.close(fd)
                 return False
             self.workers.append(socket.socket(fileno=fds[0]))
-            if len(self.workers) == WEB_WORKERS:
-                return self.ready()
         return False
 
     def close(self) -> None:
@@ -107,6 +158,7 @@ class Runtime:
             "PYTHON_DOTENV_DISABLED": "1",
             "SQLITE_NAME": str(database),
         }
+        self.stopping: Callable[[], bool] = lambda: False
         self.python_path = self.env.get("PYTHONPATH", "")
         self.web: subprocess.Popen | None = None
         self._listener: socket.socket | None = None
@@ -235,15 +287,27 @@ class Runtime:
     def start_web(self, release: Path, previous: str = "") -> None:
         self.web = self._spawn_web(release, previous)
         self._web_release = release
-        self._wait_web(release)
+        self._wait_web(release, timeout=WEB_START_SECONDS)
 
-    def _wait_web(self, release: Path) -> None:
-        deadline = monotonic() + 30
-        while self.web is not None and self.web.poll() is None and monotonic() < deadline:
-            if health() == release.name:
+    def _wait_web(self, release: Path, *, timeout: int) -> None:
+        deadline = monotonic() + timeout
+        while True:
+            if self.stopping():
+                raise ShutdownRequested
+            if monotonic() >= deadline:
+                break
+            if self.web is None or self.web.poll() is not None:
+                raise RuntimeFailure("目标 Web 进程在 HTTP 健康检查完成前退出。")
+            version = health(deadline=deadline, stopping=self.stopping)
+            if self.stopping():
+                raise ShutdownRequested
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            if version == release.name and self.web.poll() is None:
                 return
-            sleep(0.25)
-        raise RuntimeFailure("目标版本启动失败或未通过 HTTP 健康检查。")
+            sleep(min(0.25, remaining))
+        raise RuntimeFailure(f"目标版本未在 {timeout} 秒内通过 HTTP 健康检查。")
 
     def prepare_web(self, release: Path, previous: str) -> None:
         """两个新进程均通过就绪探测后才允许交接，期间旧站正常服务。"""
@@ -258,12 +322,13 @@ class Runtime:
             raise
         self._pending = _Candidate(candidate, gate)
         try:
-            if self._pending.wait_ready():
+            if self._pending.wait_ready(self.stopping):
                 return
         except OSError:
             pass
+        count = len(self._pending.workers)
         self.discard_web()
-        raise RuntimeFailure("候选 Web 进程未全部就绪。")
+        raise RuntimeFailure(f"候选 Web 进程未全部就绪（已收到 {count}/{WEB_WORKERS} 个信号）。")
 
     def discard_web(self) -> None:
         if self._pending is not None:
@@ -289,7 +354,7 @@ class Runtime:
         candidate.close()
         if old is not None:
             self._stop_processes([old], timeout=32)
-        self._wait_web(release)
+        self._wait_web(release, timeout=WEB_CONFIRM_SECONDS)
 
     def recover_web(self, release: Path, previous: str) -> None:
         self.discard_web()

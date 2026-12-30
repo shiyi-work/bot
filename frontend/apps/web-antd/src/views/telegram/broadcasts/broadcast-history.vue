@@ -3,7 +3,7 @@ import type { TableColumnsType, TablePaginationConfig } from 'ant-design-vue';
 
 import type { Broadcast } from '#/api/broadcasts';
 
-import { onBeforeUnmount, onMounted, shallowRef } from 'vue';
+import { onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 
 import {
   Alert,
@@ -17,15 +17,13 @@ import {
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
-import { botApiErrorMessage } from '#/api/bot-api-error';
+import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import { cancelBroadcastApi, getBroadcastsApi } from '#/api/broadcasts';
-
-import NetworkSettingsLink from '../components/network-settings-link.vue';
 
 import { useBotListAutoRefresh } from '../bots/use-bot-list-auto-refresh';
 import { useLatestList } from '../use-latest-list';
 
-const props = defineProps<{ bot: number }>();
+const props = defineProps<{ bot: number; pendingOnly: boolean }>();
 const columns: TableColumnsType<Broadcast> = [
   { title: '群发消息', key: 'content', width: 300 },
   { title: '状态', key: 'status', width: 132 },
@@ -49,26 +47,43 @@ const {
   pagination,
   refresh,
   cancelRefresh,
-} = useLatestList(async (params, signal) => {
-  const page = await getBroadcastsApi({ ...params, bot: props.bot }, signal);
-  if (page.results.some((item) => item.bot !== props.bot)) throw new Error();
-  return page;
-});
+} = useLatestList(
+  async (params, signal) => {
+    const page = await getBroadcastsApi(
+      { ...params, bot: props.bot },
+      signal,
+      props.pendingOnly,
+    );
+    if (page.results.some((item) => item.bot !== props.bot))
+      throw new Error('群发记录与当前机器人不匹配');
+    return page;
+  },
+  {
+    isInvalidPage: (error) =>
+      error instanceof BotApiError && error.status === 404,
+  },
+);
 let disposed = false;
 
 async function cancel(row: Broadcast) {
-  if (cancelling.value || row.bot !== props.bot || disposed) return;
+  if (loading.value || cancelling.value || row.bot !== props.bot || disposed)
+    return;
   cancelling.value = row.request_id;
   warning.value = '';
   try {
     const result = await cancelBroadcastApi(row);
     if (disposed) return;
     if (result.request_id !== row.request_id || result.bot !== row.bot)
-      throw new Error();
-    message.success(
-      result.cancelled_at ? '已取消剩余发送。' : '任务已结束，无需取消。',
-    );
+      throw new Error('取消回执与群发批次不匹配');
+    if (!result.cancelled_at) {
+      message.success('任务已结束，无需取消。');
+    } else if (result.sending) {
+      message.success('已停止后续重试，已发出的请求仍可能送达。');
+    } else {
+      message.success('已取消剩余发送。');
+    }
   } catch (error) {
+    if (disposed) return;
     warning.value = botApiErrorMessage(
       error,
       '无法确认取消结果，请核对最新记录。',
@@ -95,6 +110,15 @@ useBotListAutoRefresh(async () => {
   if (items.value.some((item) => item.pending || item.sending)) await refresh();
 }, cancelRefresh);
 
+watch(
+  () => props.pendingOnly,
+  () => {
+    // 切换范围时丢弃旧列表，保留已提交的取消请求，回执后再刷新当前范围。
+    clear();
+    pagination.pageSize = 20;
+    void showLatest();
+  },
+);
 onMounted(load);
 onBeforeUnmount(() => {
   disposed = true;
@@ -107,7 +131,9 @@ defineExpose({ showLatest });
   <Card class="mt-5">
     <template #title>
       <div class="management-toolbar">
-        <h2 class="text-base font-semibold">发送记录</h2>
+        <h2 class="text-base font-semibold">
+          {{ pendingOnly ? '可取消的群发' : '发送记录' }}
+        </h2>
         <Button :loading="loading" @click="load">刷新记录</Button>
       </div>
     </template>
@@ -155,7 +181,8 @@ defineExpose({ showLatest });
           </div>
         </template>
         <template v-else-if="column.key === 'status'">
-          <Tag v-if="record.cancelled_at">已取消</Tag>
+          <Tag v-if="record.cancelled_at && record.sending">已停止重试</Tag>
+          <Tag v-else-if="record.cancelled_at && record.cancelled">已取消</Tag>
           <Tag
             v-else-if="
               record.pending &&
@@ -163,27 +190,33 @@ defineExpose({ showLatest });
               dayjs(record.retry_at).isAfter(dayjs())
             "
             color="orange"
-            >等待重试</Tag
           >
+            等待重试
+          </Tag>
           <Tag
             v-else-if="
               record.sending ||
               (record.pending && record.total !== record.pending)
             "
             color="processing"
-            >发送中</Tag
           >
+            发送中
+          </Tag>
           <Tag v-else-if="record.pending" color="processing">排队中</Tag>
-          <Tag v-else-if="record.sent === record.total" color="success"
-            >全部已发送</Tag
-          >
+          <Tag v-else-if="record.sent === record.total" color="success">
+            全部已发送
+          </Tag>
           <Tag v-else color="orange">已结束</Tag>
         </template>
         <template v-else-if="column.key === 'action'">
           <Popconfirm
             v-if="(record.pending || record.sending) && !record.cancelled_at"
-            title="取消剩余发送？已发送及发送中的消息无法撤回。"
-            ok-text="确认取消"
+            :title="
+              record.pending
+                ? '取消剩余发送？已发送及发送中的消息无法撤回。'
+                : '停止后续重试？已发出的请求仍可能送达。'
+            "
+            :ok-text="record.pending ? '确认取消' : '确认停止'"
             cancel-text="返回"
             @confirm="cancel(record as Broadcast)"
           >
@@ -191,17 +224,24 @@ defineExpose({ showLatest });
               danger
               type="link"
               size="small"
-              :disabled="!!cancelling"
+              :disabled="loading || !!cancelling"
               :loading="cancelling === record.request_id"
-              >取消剩余</Button
             >
+              {{ record.pending ? '取消剩余' : '停止重试' }}
+            </Button>
           </Popconfirm>
           <span v-else>—</span>
         </template>
       </template>
-      <template #emptyText
-        ><Empty description="这台机器人暂无群发记录"
-      /></template>
+      <template #emptyText>
+        <Empty
+          :description="
+            pendingOnly
+              ? '这台机器人没有待取消的群发'
+              : '这台机器人暂无群发记录'
+          "
+        />
+      </template>
     </Table>
     <p class="mt-4 text-sm text-muted-foreground">
       发送期间每 10 秒自动刷新。已发送表示 Telegram
@@ -209,8 +249,8 @@ defineExpose({ showLatest });
     </p>
     <details class="mt-2 text-sm text-muted-foreground">
       <summary class="cursor-pointer">任务一直排队？</summary>
-      请确认机器人已启用，并在 <NetworkSettingsLink /> 检查 Telegram
-      网络和消息投递进程。 恢复投递前，请核对积压消息并取消已过时的内容。
+      请确认机器人已启用，并在模块管理检查轮询和消息投递进程。
+      恢复投递前，请核对积压消息并取消已过时的内容。
     </details>
   </Card>
 </template>

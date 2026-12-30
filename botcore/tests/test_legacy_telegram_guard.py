@@ -40,7 +40,10 @@ class LegacyTelegramGuardTests(TestCase):
                 with self.subTest(method=method), self.assertRaises(TelegramNetworkDisabled):
                     call()
         self.open.assert_not_called()
-        self.assertEqual(NetworkSwitch.objects.get(pk="telegram").version, self.network.version)
+        self.assertEqual(
+            NetworkSwitch.objects.values_list("enabled", "version").get(pk="telegram"),
+            (True, self.network.version),
+        )
         row.enabled = True
         row.version += 1
         row.save()
@@ -56,7 +59,7 @@ class LegacyTelegramGuardTests(TestCase):
         self.open.assert_not_called()
 
     @patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1")
-    def test_environment_does_not_lift_old_pause_and_resume_does_not_grant_network(self):
+    def test_legacy_network_settings_cannot_override_the_telegram_module(self):
         self.network.delete()
         ModuleSwitch.objects.create(key="telegram", enabled=False, version=7)
         with self.assertRaisesMessage(TelegramNetworkDisabled, "模块管理"):
@@ -64,12 +67,11 @@ class LegacyTelegramGuardTests(TestCase):
         self.assertTrue(supervisor.worker_commands(local_launcher=True, with_bot=True).isdisjoint(TELEGRAM_WORKERS))
         NetworkSwitch.objects.create(key="telegram", enabled=False, version=4)
         self.assertTrue(set_module("telegram", enabled=True, version=7))
-        with self.assertRaisesMessage(CommandError, "运行设置"):
-            call_command("run_bot", "--once", stdout=StringIO())
-        with self.assertRaisesMessage(TelegramNetworkDisabled, "网络访问未启用"):
-            self.transport.get_me()
-        self.assertTrue(supervisor.worker_commands().isdisjoint(TELEGRAM_WORKERS))
-        self.open.assert_not_called()
+        self.assertTrue(TELEGRAM_WORKERS.issubset(supervisor.worker_commands()))
+        self.open.return_value = BytesIO(b'{"ok":true,"result":[]}')
+        self.assertEqual(self.transport.get_updates(None, 0), [])
+        self.open.assert_called_once()
+        self.assertEqual(NetworkSwitch.objects.values_list("enabled", "version").get(pk="telegram"), (False, 4))
 
     def test_single_poll_paused_before_processing_cannot_report_success(self):
         TelegramBot.objects.create(name="测试", enabled=True, token_ciphertext=encrypt_text("17:offline"))
@@ -88,7 +90,7 @@ class LegacyTelegramGuardTests(TestCase):
 
     def test_single_poll_cannot_consume_a_batch_from_before_fast_reopen(self):
         TelegramBot.objects.create(name="测试", enabled=True, token_ciphertext=encrypt_text("17:offline"))
-        for switch in (ModuleSwitch, NetworkSwitch):
+        for switch in (ModuleSwitch,):
             with self.subTest(switch=switch.__name__):
                 row, _ = switch.objects.get_or_create(key="telegram", defaults={"enabled": True})
 
@@ -105,7 +107,6 @@ class LegacyTelegramGuardTests(TestCase):
                 with self.assertRaisesMessage(CommandError, "模块管理") as raised:
                     call_command("run_bot", "--once", stdout=output)
                 self.assertIn("重新轮询", str(raised.exception))
-                self.assertIn("运行设置", str(raised.exception))
                 self.assertIn("机器人管理", str(raised.exception))
                 self.assertNotIn("bot.once_finished", output.getvalue())
                 self.assertFalse(TelegramUpdateReceipt.objects.exists())
@@ -258,10 +259,9 @@ class LegacyTelegramGuardTests(TestCase):
 
 class ContinuousTelegramGuardTests(TransactionTestCase):
     def test_fast_reopen_while_polling_cannot_start_processing_or_confirm_old_batch(self):
-        network = NetworkSwitch.objects.create(key="telegram", enabled=True)
         module = ModuleSwitch.objects.create(key="telegram", enabled=True)
         bot = TelegramBot.objects.create(name="测试", enabled=True, token_ciphertext=encrypt_text("17:offline"))
-        for row in (network, module):
+        for row in (module,):
             with self.subTest(switch=type(row).__name__):
                 polling = BotPolling(emit=Mock())
                 poller = BotPoller(bot, "17:offline")

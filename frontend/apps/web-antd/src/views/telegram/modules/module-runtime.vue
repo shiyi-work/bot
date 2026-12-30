@@ -1,25 +1,23 @@
 <script setup lang="ts">
 import type { ModuleState } from '#/api/modules';
 import type {
-  NetworkControls,
-  NetworkRow,
+  RuntimeStatus,
+  ServiceRow,
   WorkerRow,
-} from '#/api/network-control';
+} from '#/api/runtime-status';
 
 import { computed } from 'vue';
 
 import dayjs from 'dayjs';
 
-import { observedWorker, telegramStatusConflict } from '#/api/network-control';
-
-import NetworkSettingsLink from '../components/network-settings-link.vue';
+import { observedWorker, telegramStatusConflict } from '#/api/runtime-status';
 
 const props = defineProps<{
   item: ModuleState;
-  network: NetworkControls | null | undefined;
+  runtime: RuntimeStatus | null | undefined;
 }>();
 
-// 只关联后端已有的观测。后台账号网络与手动登录许可独立，链上核验不影响站内码。
+// 只关联后端已有的观测。链上核验不影响站内码。
 const sources: Record<string, string> = {
   accounts: 'telegram_account',
   bark: 'bark',
@@ -30,13 +28,11 @@ const sources: Record<string, string> = {
   private_notices: 'private_notice',
   recharge: 'tron',
   telegram: 'telegram',
-  telegram_account_network: 'telegram_account_network',
   tron: 'tron',
   usdt_price: 'usdt_price',
 };
-const states: Record<NetworkRow['state'] | WorkerRow['state'], string> = {
+const states: Record<ServiceRow['state'] | WorkerRow['state'], string> = {
   error: '异常',
-  off: '已关闭',
   partial: '部分可用',
   ready: '允许调用',
   running: '运行中',
@@ -49,7 +45,7 @@ const source = computed(() =>
   Object.hasOwn(sources, props.item.key) ? sources[props.item.key] : undefined,
 );
 const row = computed(() =>
-  props.network?.networks.find((entry) => entry.key === source.value),
+  props.runtime?.services.find((entry) => entry.key === source.value),
 );
 const workers = computed(() => {
   const selected: Record<string, string[]> = {
@@ -58,8 +54,8 @@ const workers = computed(() => {
     recharge: ['scan_tron_blocks', 'recharge'],
     telegram: ['run_bot', 'process_private_messages'],
   };
-  return (selected[props.item.key] ?? []).map((key) =>
-    props.network ? observedWorker(props.network, key) : undefined,
+  return (selected[props.item.key] ?? row.value?.workers ?? []).map((key) =>
+    props.runtime ? observedWorker(props.runtime, key) : undefined,
   );
 });
 function validTime(value: null | string) {
@@ -67,8 +63,8 @@ function validTime(value: null | string) {
 }
 const readiness = computed(() => {
   if (['broadcasts', 'private_messages'].includes(props.item.key))
-    return props.network?.broadcast_ready;
-  if (props.item.key === 'recharge') return props.network?.recharge_ready;
+    return props.runtime?.broadcast_ready;
+  if (props.item.key === 'recharge') return props.runtime?.recharge_ready;
   return undefined;
 });
 // 汇总值和心跳可能跨越一次开关变更。两者矛盾时不能把任一旧结果展示为就绪。
@@ -76,42 +72,34 @@ const conflict = computed(
   () =>
     readiness.value === null ||
     (props.item.key === 'telegram' &&
-      props.network &&
+      props.runtime &&
       row.value &&
-      telegramStatusConflict(props.network, row.value)),
+      telegramStatusConflict(props.runtime, row.value)),
 );
 const unavailable = computed(
   () =>
     !row.value ||
-    !['error', 'off', 'partial', 'ready', 'running', 'waiting'].includes(
+    !['error', 'partial', 'ready', 'running', 'waiting'].includes(
       row.value.state,
-    ) ||
-    row.value.enabled === (row.value.state === 'off') ||
-    (props.item.key === 'telegram_account_network' &&
-      (row.value.version !== props.item.version ||
-        row.value.enabled !== props.item.enabled)),
+    ),
 );
 </script>
 
 <template>
   <div v-if="source" class="module-runtime">
-    <p v-if="network === undefined">正在核对网络与任务状态…</p>
+    <p v-if="runtime === undefined">正在核对运行状态…</p>
     <p v-else-if="unavailable || !row">
-      无法确认网络与任务状态（status_unknown），请刷新模块状态或核对
-      <NetworkSettingsLink />。
+      无法确认运行状态（status_unknown），请刷新模块状态。
     </p>
     <template v-else>
       <p>
-        {{ row.label }} · 许可{{ row.enabled ? '开启' : '关闭' }} · 版本
-        {{ row.version }}
-        <template v-if="!item.effective && row.enabled">
-          · 此许可不代表本模块已生效。
-        </template>
+        {{ row.label }}
+        <template v-if="!item.effective"> · 请先核对业务模块及依赖。</template>
         <template v-else-if="!conflict">
-          · 网络状态 {{ states[row.state] }}（{{ row.state }}）{{ row.detail }}
+          · {{ states[row.state] }}（{{ row.state }}）{{ row.detail }}
         </template>
       </p>
-      <template v-if="item.effective && row.enabled">
+      <template v-if="item.effective">
         <p v-for="(worker, index) in workers" :key="index">
           <template v-if="worker">
             {{ worker.label }} · {{ states[worker.state] }}（{{
@@ -125,9 +113,7 @@ const unavailable = computed(
               {{ dayjs(worker.heartbeat_at).format('MM-DD HH:mm:ss') }}
             </time>
           </template>
-          <template v-else>
-            缺少任务心跳信息，请核对 <NetworkSettingsLink />。
-          </template>
+          <template v-else> 缺少任务心跳信息，请检查后台进程。 </template>
         </p>
         <p v-if="conflict">
           汇总状态与任务心跳不一致（status_unknown），请刷新核对。
@@ -148,11 +134,7 @@ const unavailable = computed(
             conflict)
         "
       >
-        <template v-if="!network?.can_manage">
-          请联系具名员工超级管理员核对
-        </template>
-        <template v-else>请核对</template>
-        <NetworkSettingsLink /> 中的许可与任务状态。
+        请核对模块依赖、服务配置及后台任务进度。
       </p>
     </template>
   </div>

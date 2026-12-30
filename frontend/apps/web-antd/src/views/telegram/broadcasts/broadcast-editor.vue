@@ -8,11 +8,8 @@ import { Alert, Button, Input, message, Modal } from 'ant-design-vue';
 import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import { createBroadcastApi, previewBroadcastApi } from '#/api/broadcasts';
 
-import NetworkReadiness from '../components/network-readiness.vue';
-import {
-  TELEGRAM_TEXT_LIMIT,
-  telegramTextLength,
-} from '../telegram-text';
+import TaskReadiness from '../components/task-readiness.vue';
+import { TELEGRAM_TEXT_LIMIT, telegramTextLength } from '../telegram-text';
 
 const props = defineProps<{ bot: number }>();
 const emit = defineEmits<{ created: [] }>();
@@ -128,7 +125,7 @@ function close() {
 
 <template>
   <div class="mt-5">
-    <NetworkReadiness
+    <TaskReadiness
       class="mb-3"
       service="broadcast"
       @blocked="blocked = $event"
@@ -167,10 +164,7 @@ function close() {
         type="primary"
         :loading="loading"
         :disabled="
-          blocked ||
-          !text.trim() ||
-          count > TELEGRAM_TEXT_LIMIT ||
-          !!preview
+          blocked || !text.trim() || count > TELEGRAM_TEXT_LIMIT || !!preview
         "
         @click="prepare"
       >

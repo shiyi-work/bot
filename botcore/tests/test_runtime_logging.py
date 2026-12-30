@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -155,7 +156,8 @@ class LauncherLoggingTests(TestCase):
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         (root / "scripts").mkdir()
-        (root / "frontend").mkdir()
+        (root / "frontend/apps/web-antd").mkdir(parents=True)
+        (root / "frontend/node_modules/.bin").mkdir(parents=True)
         (root / ".venv" / "bin").mkdir(parents=True)
         (root / "pyproject.toml").write_text('[project]\nversion = "9.8.7"\n', encoding="utf-8")
         bin_dir = root / "bin"
@@ -181,7 +183,7 @@ class LauncherLoggingTests(TestCase):
             "TZ": "Asia/Shanghai",
         }
         self._fake_executable(bin_dir / "lsof", '[[ "$2" == -iTCP:2001 ]]')
-        self._fake_executable(bin_dir / "pnpm", '''
+        self._fake_executable(root / "frontend/node_modules/.bin/vite", '''
 printf 'native Vite proxy=%s %s\n' "$BOT_DEV_BACKEND_URL" "$*"
 for i in {1..30}; do
   if [[ -f "$CLEANUP_TRACE.ready" && -f "$CLEANUP_TRACE.supervisor-ready" ]]; then
@@ -202,6 +204,7 @@ case "$3" in
   runserver)
     printf 'native Django bind=%s\n' "$4"
     printf 'native Django local_support=%s\n' "$BOT_LOCAL_SUPPORT_SETTINGS"
+    printf 'native Django settings=%s\n' "$DJANGO_SETTINGS_MODULE"
     printf 'native Django launch option=%s\n' "$5"
     printf 'native Django telegram=%s\n' "${ENABLE_TELEGRAM_NETWORK:-0}"
     if [[ -n "$PROBE_PYTHON" ]]; then
@@ -286,12 +289,131 @@ esac
         self.assertIn("native Django bind=0.0.0.0:2002", result.stdout)
         self.assertIn("native Vite proxy=http://127.0.0.1:2002", result.stdout)
         self.assertIn("--port 2000", result.stdout)
-        self._assert_supervisor(result, "--with-bot", telegram="1", verbosity=2)
+        self._assert_supervisor(result, "--with-bot", verbosity=2)
         self.assertIn("调试 [启动器] 网络任务监督进程已创建。", result.stderr)
         self.assertIn("信息 [启动器] Django 后端地址。 端口=2002 访问地址=http://0.0.0.0:2002/", result.stdout)
         self.assertIn("错误 [启动器] 服务进程异常退出。 服务=Vite 退出码=7", result.stderr)
         self.assertIn("信息 [启动器] 正在停止本次启动的服务。", result.stdout)
         self.assertEqual(Path(self.env["CLEANUP_TRACE"]).read_text(encoding="utf-8"), "django-stopped\n")
+
+    def _launch_until_signal(self):
+        return subprocess.run(
+            ["bash", "-c", 'export LAUNCHER_PID=$$; exec bash "$@"', "bash", str(self.script), "--debug"],
+            env=self.env, capture_output=True, encoding="utf-8", timeout=10,
+        )
+
+    def test_sigterm_waits_for_the_vite_process_on_ipv6(self):
+        root = self.script.parents[1]
+        self.env.update(BACKEND_HOST="::1", FRONTEND_HOST="[::1]", BOT_RUNTIME_LOG_FORMAT="structured")
+        # 模拟包管理器派生 Vite 后先退出。启动器必须直接持有实际服务 PID。
+        self._fake_executable(root / "bin" / "pnpm", """
+cd apps/web-antd
+../../node_modules/.bin/vite --mode development --host ::1 --port 2000
+exit $?
+""")
+        vite = root / "frontend/node_modules/.bin/vite"
+        self._fake_executable(vite, """
+echo "$$" > "$CLEANUP_TRACE.vite"
+echo "vite-cwd=$PWD"
+echo "vite-script=$npm_lifecycle_script"
+echo "vite-args=$*"
+# 模拟正向 Sass 写入的 Vite，直到收到退出请求仍需要编译器可用。
+(
+  trap 'touch "$CLEANUP_TRACE.compiler-stopped"; exit 0' TERM
+  touch "$CLEANUP_TRACE.compiler-ready"
+  for i in {1..100}; do sleep 0.05; done
+) &
+compiler=$!
+stop_vite() {
+  sleep 0.1
+  if kill -0 "$compiler" 2>/dev/null; then
+    touch "$CLEANUP_TRACE.compiler-alive"
+  fi
+  touch "$CLEANUP_TRACE.vite-stopped"
+  exit 0
+}
+trap stop_vite TERM
+for i in {1..60}; do
+  if [[ -f "$CLEANUP_TRACE.compiler-ready" && -f "$CLEANUP_TRACE.ready" && -f "$CLEANUP_TRACE.supervisor-ready" ]]; then
+    kill -TERM "$LAUNCHER_PID"
+    break
+  fi
+  sleep 0.05
+done
+for i in {1..60}; do sleep 0.05; done
+exit 8
+""")
+        result = self._launch_until_signal()
+        self.assertEqual(result.returncode, 143, result.stdout + result.stderr)
+        trace = self.env["CLEANUP_TRACE"]
+        pid = Path(f"{trace}.vite").read_text().strip()
+        self.assertIn(f"service=Vite pid={pid} ", result.stderr)
+        self.assertIn(f"vite-cwd={root}/frontend/apps/web-antd", result.stdout)
+        package = Path(__file__).resolve().parents[2] / "frontend/apps/web-antd/package.json"
+        dev = json.loads(package.read_text(encoding="utf-8"))["scripts"]["dev"]
+        self.assertIn(f"vite-script={dev} --host ::1 --port 2000", result.stdout)
+        self.assertIn("vite-args=--mode development --host ::1 --port 2000", result.stdout)
+        self.assertTrue(Path(f"{trace}.vite-stopped").is_file())
+        self.assertTrue(Path(f"{trace}.compiler-alive").is_file(), "Vite 关闭前不应终止编译器")
+        self.assertTrue(Path(f"{trace}.compiler-stopped").is_file(), "Vite 退出后应清理残留的编译器")
+
+    def test_interrupt_stops_a_stuck_vite_and_compiler_even_without_ps(self):
+        root = self.script.parents[1]
+        self._fake_executable(root / "bin/ps", "exit 126")
+        # 只在本次启动器内记录真实 wait 返回值，避免把进程最终消失误判为启动器已回收。
+        observer = root / "observe-wait.sh"
+        observer.write_text("""
+[[ "$$" == "${LAUNCHER_PID:-}" ]] || return 0
+unset BASH_ENV
+wait() {
+  local status=0
+  builtin wait "$@" || status=$?
+  echo "$1 $status" >> "$CLEANUP_TRACE.wait"
+  return "$status"
+}
+""", encoding="utf-8")
+        self.env["BASH_ENV"] = str(observer)
+        self._fake_executable(root / "frontend/node_modules/.bin/vite", """
+trap '' TERM HUP
+echo "$$" > "$CLEANUP_TRACE.vite"
+(
+  touch "$CLEANUP_TRACE.compiler-ready"
+  sleep 6
+  touch "$CLEANUP_TRACE.compiler-survived"
+) &
+for i in {1..60}; do
+  if [[ -f "$CLEANUP_TRACE.compiler-ready" && -f "$CLEANUP_TRACE.ready" && -f "$CLEANUP_TRACE.supervisor-ready" ]]; then
+    kill -INT "$LAUNCHER_PID"
+    # 即使启动器回归，替身也会自行结束。
+    sleep 6
+    touch "$CLEANUP_TRACE.vite-survived"
+    exit 8
+  fi
+  sleep 0.05
+done
+exit 9
+""")
+        result = self._launch_until_signal()
+        self.assertEqual(result.returncode, 130, result.stdout + result.stderr)
+        trace = self.env["CLEANUP_TRACE"]
+        pid = Path(f"{trace}.vite").read_text().strip()
+        self.assertIn(f"{pid} 137", Path(f"{trace}.wait").read_text().splitlines())
+        self.assertFalse(Path(f"{trace}.vite-survived").exists())
+        self.assertFalse(Path(f"{trace}.compiler-survived").exists())
+        self.assertIn("django-stopped", Path(trace).read_text())
+        self.assertTrue(Path(f"{trace}.supervisor-stopped").is_file())
+
+    def test_cleanup_stops_direct_children_even_without_a_process_listing(self):
+        trace = Path(self.env["CLEANUP_TRACE"])
+        for status in (126, 0):
+            with self.subTest(ps_exit=status):
+                for suffix in ("", ".ready", ".supervisor-ready", ".supervisor-stopped"):
+                    Path(f"{trace}{suffix}").unlink(missing_ok=True)
+                self._fake_executable(self.script.parents[1] / "bin/ps", f"exit {status}")
+                result = self._launch()
+                self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+                self.assertEqual(trace.read_text().strip(), "django-stopped")
+                self.assertTrue(Path(f"{trace}.supervisor-stopped").is_file())
 
     def test_migration_failure_is_reported_and_no_services_start(self):
         self.env["MIGRATION_STATUS"] = "5"
@@ -318,14 +440,14 @@ esac
         result = self._launch("--with-bot")
 
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
-        self._assert_supervisor(result, "--with-bot", telegram="1")
+        self._assert_supervisor(result, "--with-bot")
         self.assertNotIn("调试 [启动器]", result.stdout + result.stderr)
 
     def test_python_run_forwards_explicit_notification_delivery(self):
         result = self._launch("--with-tron-notifications", "--debug", through_python=True)
 
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
-        self._assert_supervisor(result, "--with-tron-notifications", telegram="1", verbosity=2)
+        self._assert_supervisor(result, "--with-tron-notifications", verbosity=2)
 
     def test_bark_setting_is_independent_of_telegram_and_tron(self):
         self.env["ENABLE_BARK_NETWORK"] = "1"
@@ -353,6 +475,7 @@ esac
         self.assertLess(result.stdout.index("数据库迁移检查完成"), result.stdout.index("正在启动网络任务监督进程"))
         self.assertIn("native Django local_support=1", result.stdout)
         self.assertIn("native Django launch option=--noreload", result.stdout)
+        self.assertIn("native Django settings=scripts.dev_settings", result.stdout)
         self.assertIn("native TRON address cache warmup", result.stdout)
         self._assert_supervisor(result, "--loopback-web")
         self.assertNotIn("调试 [启动器]", result.stdout + result.stderr)
@@ -375,7 +498,7 @@ esac
         result = self._launch("--with-bot", "--with-tron-notifications", "--debug", through_python=True)
 
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
-        self._assert_supervisor(result, "--with-bot", "--with-tron-notifications", telegram="1", tron="1", verbosity=2)
+        self._assert_supervisor(result, "--with-bot", "--with-tron-notifications", tron="1", verbosity=2)
 
     def test_cache_warmup_failure_does_not_stop_web_or_supervisor(self):
         self.env.update(ENABLE_TRON_NETWORK="1", WARMUP_STATUS="4")
@@ -438,6 +561,7 @@ esac
                 self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
                 self._assert_supervisor(result)
                 self.assertIn("native Django local_support=0", result.stdout)
+                self.assertIn("native Django settings=config.settings", result.stdout)
                 self.assertIn("native Django hosts=127.0.0.1,localhost", result.stdout.splitlines())
 
 
@@ -462,6 +586,7 @@ class TronCommandLoggingTests(DjangoTestCase):
 
     @patch("botcore.management.commands.scan_tron_blocks.configure_tron_provider")
     @patch("botcore.management.commands.scan_tron_blocks.local_database_process_lock")
+    @patch("botcore.management.commands.scan_tron_blocks.network_enabled_strict", new=lambda key: False)
     def test_local_scanner_reports_disabled_without_opening_network_or_lock(self, lock, configure):
         self._set_scanner_output(False)
         for env in ({}, {"ENABLE_TRON_NETWORK": "0"}):
@@ -472,8 +597,8 @@ class TronCommandLoggingTests(DjangoTestCase):
                 lines = stdout.getvalue().splitlines()
                 self.assertEqual(len(lines), 1)
                 self.assertIn("信息 [TRON] TRON 扫块器未启动", lines[0])
-                self.assertIn("TRON 网络访问未开启", lines[0])
-                self.assertIn("运行设置", lines[0])
+                self.assertIn("TRON 模块不可用", lines[0])
+                self.assertIn("模块管理", lines[0])
         lock.assert_not_called()
         configure.assert_not_called()
         self.open_store.assert_not_called()

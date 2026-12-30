@@ -76,7 +76,7 @@ const routes: RouteRecordRaw[] = [
         path: 'broadcasts',
         component: () => import('#/views/telegram/broadcasts/index.vue'),
         meta: {
-          moduleKey: 'broadcasts',
+          // 暂停后仍需先取消积压群发。页面单独控制编辑器和历史范围。
           authority: ['broadcasts.manage'],
           fullPathKey: false,
           icon: MailCheck,

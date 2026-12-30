@@ -14,7 +14,7 @@ from django.utils import timezone
 from telethon import events, types
 
 from botcore.crypto import decrypt_text
-from botcore.models import BarkBinding, BarkPersonalNotice, NetworkSwitch, TelegramBot, TelegramLoginAccount, TelegramUser
+from botcore.models import BarkBinding, BarkPersonalNotice, ModuleSwitch, TelegramBot, TelegramLoginAccount, TelegramUser
 from botcore.private_notices.models import NoticePreference
 from botcore.private_notices.switches import apply_switch_changes
 from botcore.runtime_logging import RuntimeWarningLimiter
@@ -229,11 +229,11 @@ class BarkContentDeliveryTests(TestCase):
         push = bark_personal._push
 
         def pause(notice, send):
-            switch = NetworkSwitch.objects.create(key=network, enabled=False)
+            switch = ModuleSwitch.objects.create(key="accounts" if network == "telegram_account" else network, enabled=False)
             outcome = push(notice, send)
             self.assertEqual(outcome, "skipped")
             change()
-            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True)
+            ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=True)
             return outcome
 
         with patch.object(bark_personal, "_push", side_effect=pause):

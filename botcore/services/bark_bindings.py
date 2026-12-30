@@ -100,7 +100,7 @@ def _disable_private(binding: BarkBinding) -> None:
 
 def _enable_private(binding: BarkBinding) -> str:
     if not background_network_enabled():
-        return "服务端尚未开启 Telegram 账号网络。"
+        return "Telegram 账号模块暂不可用，请联系管理员。"
     account = TelegramLoginAccount.objects.select_for_update().filter(
         telegram_id=binding.user.telegram_id, status=TelegramLoginAccount.Status.LOGGED_IN,
     ).exclude(session_string="").order_by("pk").first()

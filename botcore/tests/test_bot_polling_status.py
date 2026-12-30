@@ -5,7 +5,7 @@ from io import BytesIO
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from django.db import OperationalError, connection, transaction
+from django.db import InterfaceError, OperationalError, connection, transaction
 from django.test import TransactionTestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -17,6 +17,7 @@ from botcore.bot.transport import (
 )
 from botcore.crypto import encrypt_text
 from botcore.models import ModuleSwitch, NetworkHeartbeat, NetworkSwitch, TelegramBot, TelegramUpdateReceipt
+from botcore.modules import module_snapshot, set_module
 from botcore.network_health import TTL, prepare_worker_start, pulse
 
 
@@ -125,9 +126,27 @@ class BotPollingStatusTests(TransactionTestCase):
         ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=2)
         self.assertEqual(self.observe()["runtime_blocking_reason"], "configuration_changed")
         NetworkSwitch.objects.filter(pk="telegram").update(enabled=False, version=2)
-        self.assertEqual(self.observe()["runtime_blocking_reason"], "network_disabled")
+        self.assertEqual(self.observe()["runtime_blocking_reason"], "configuration_changed")
         NetworkSwitch.objects.filter(pk="telegram").update(enabled=True, version=3)
         self.assertEqual(self.observe()["runtime_blocking_reason"], "configuration_changed")
+
+    def test_live_module_pause_and_resume_override_an_earlier_menu_snapshot(self):
+        with module_snapshot():
+            self.assertTrue(set_module("telegram", enabled=False, version=0))
+            row = self.observe()
+            self.assertEqual((row["runtime_state"], row["runtime_blocking_reason"]), ("blocked", "module_disabled"))
+        with module_snapshot():
+            self.assertTrue(set_module("telegram", enabled=True, version=1))
+            row = self.observe()
+            self.assertEqual((row["runtime_state"], row["runtime_blocking_reason"]), ("waiting", "awaiting_heartbeat"))
+        self.transport.assert_not_called()
+
+    def test_polling_status_handles_a_lost_database_connection(self):
+        with patch.object(NetworkHeartbeat.objects, "in_bulk", side_effect=InterfaceError("private-detail")):
+            row = self.observe()
+        self.assertEqual((row["runtime_state"], row["runtime_blocking_reason"]), ("unknown", "status_unavailable"))
+        self.assertNotIn("private-detail", str(row))
+        self.transport.assert_not_called()
 
     def test_stop_waits_for_thread_exit_and_fast_restart_rechecks_poll(self):
         poller = self.confirm_poll()

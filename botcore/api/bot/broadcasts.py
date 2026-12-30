@@ -121,6 +121,13 @@ class BroadcastViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     def get_queryset(self):
         return _summaries().filter(bot_id=_query_id(self.request.query_params, "bot"))
 
+    @action(detail=False, methods=["get"])
+    def pending(self, request):
+        # 停用期间只显示仍可取消的普通群发，不开放完整历史或单人私聊。
+        # 仅剩发送中的批次也能停止后续重试。限流等明确未受理的结果会在归队前检查取消标记。
+        rows = self.get_queryset().filter(Q(pending__gt=0) | Q(sending__gt=0), cancelled_at__isnull=True)
+        return self.get_paginated_response(self.get_serializer(self.paginate_queryset(rows), many=True).data)
+
     def handle_exception(self, exc):
         if isinstance(exc, BroadcastConflict):
             return Response({"detail": str(exc)}, status=409)

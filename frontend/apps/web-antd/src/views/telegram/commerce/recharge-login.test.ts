@@ -115,13 +115,12 @@ function hasRechargeMenu() {
 beforeEach(() => {
   vi.stubGlobal('fetch', fetchSession);
   request.mockImplementation(({ url }) => {
-    if (url === '/network-controls/') {
+    if (url === '/runtime-status/') {
       return {
         data: {
           active_recharges: 0,
           broadcast_ready: false,
-          can_manage: false,
-          networks: [],
+          services: [],
           pending_messages: 0,
           recharge_ready: false,
           workers: [],
@@ -143,7 +142,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('本地调试直达机器人订单和历史明细，不出现登录、审核或收款配置', async () => {
+it('未启用调试超管时，本机受限身份可查历史但不可审核或配置收款', async () => {
   const router = await mountPage(local);
   expect(router.currentRoute.value.fullPath).toBe(path);
   expect(hasRechargeMenu()).toBe(true);
@@ -159,8 +158,8 @@ it('本地调试直达机器人订单和历史明细，不出现登录、审核�
   expect(fetchSession.mock.calls[0]?.[1]?.method).toBe('GET');
   expect(document.body.textContent).toContain('链上充值核验未就绪');
   const queries = request.mock.calls.map(([query]) => query);
-  expect(queries.filter((q) => q.url === '/network-controls/')).toHaveLength(1);
-  const orders = queries.filter((q) => q.url !== '/network-controls/');
+  expect(queries.filter((q) => q.url === '/runtime-status/')).toHaveLength(1);
+  const orders = queries.filter((q) => q.url !== '/runtime-status/');
   expect(orders).toHaveLength(3);
   expect(orders[0]).toMatchObject({
     url: '/commerce/recharge-bots/',

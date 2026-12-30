@@ -5,13 +5,15 @@ import type {
   TelegramBotButtonPayload,
 } from '#/api/telegram-bots';
 
-import { createApp, nextTick } from 'vue';
+import { nextTick } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { BotApiError } from '#/api/bot-api-error';
 
+import { createPageTestApp } from '../page-test-helpers';
+import * as lists from '../use-latest-list';
 import ButtonSettings from './index.vue';
 
 const api = vi.hoisted(() => ({
@@ -53,7 +55,8 @@ async function mountSettings(bot?: number) {
   await router.push({ path, query: bot === undefined ? {} : { bot } });
   const host = document.createElement('div');
   document.body.append(host);
-  const app = createApp(ButtonSettings).use(router);
+  // 保留真实表单、选择器和弹窗交互，避免在模拟 DOM 中为每次更新重新匹配整套样式。
+  const app = createPageTestApp(ButtonSettings).use(router);
   app.mount(host);
   unmount = () => app.unmount();
   return router;
@@ -147,6 +150,7 @@ function openSelect(label: string) {
 
 async function chooseOption(label: string, name: string) {
   openSelect(label);
+  await nextTick();
   await clickOption(name);
 }
 
@@ -755,17 +759,15 @@ describe('Telegram 按钮并发编辑', () => {
 
 describe('Telegram 按钮列表恢复', () => {
   it('编辑后最后一页失效时保留搜索条件并重新显示有效页', async () => {
-    const first = Array.from({ length: 20 }, (_, index) => ({
-      ...keyboardButton,
-      id: index + 1,
-      text: `帮助 ${index + 1}`,
-    }));
-    const firstPage = { ...page(first), count: 21, next: '?page=2' };
+    const createList = vi.spyOn(lists, 'useLatestList');
+    onTestFinished(() => createList.mockRestore());
+    const first = [{ ...keyboardButton, id: 1, text: '帮助 1' }];
+    const firstPage = { ...page(first), count: 2, next: '?page=2' };
     api.getTelegramBotApi.mockResolvedValue(visibilityBot);
     api.getTelegramBotButtonsApi
       .mockResolvedValueOnce(page([]))
       .mockResolvedValueOnce(firstPage)
-      .mockResolvedValueOnce({ ...page([keyboardButton]), count: 21 })
+      .mockResolvedValueOnce({ ...page([keyboardButton]), count: 2 })
       .mockRejectedValueOnce(new BotApiError(404, '页码无效'))
       .mockResolvedValueOnce(page(first));
     api.updateTelegramBotButtonApi.mockResolvedValue({});
@@ -773,6 +775,13 @@ describe('Telegram 按钮列表恢复', () => {
     await vi.waitFor(() =>
       expect(api.getTelegramBotButtonsApi).toHaveBeenCalledOnce(),
     );
+    // 用真实列表和分页器，每页一条即可覆盖末页收缩，无需重复渲染整页操作菜单。
+    expect(api.getTelegramBotButtonsApi).toHaveBeenCalledWith(
+      expect.objectContaining({ page: 1, page_size: 20 }),
+    );
+    const [list] = createList.mock.results;
+    if (list?.type !== 'return') throw new Error('按钮列表未创建');
+    list.value.pagination.pageSize = 1;
     const input = document.querySelector<HTMLInputElement>(
       'input[aria-label="搜索按钮"]',
     );
@@ -802,10 +811,16 @@ describe('Telegram 按钮列表恢复', () => {
       expect(document.querySelector('tbody')?.textContent).toContain('帮助 1'),
     );
     expect(api.getTelegramBotButtonsApi).toHaveBeenCalledTimes(5);
+    expect(api.getTelegramBotButtonsApi).toHaveBeenNthCalledWith(4, {
+      bot: visibilityBot.id,
+      page: 2,
+      page_size: 1,
+      search: '帮助',
+    });
     expect(api.getTelegramBotButtonsApi).toHaveBeenLastCalledWith({
       bot: visibilityBot.id,
       page: 1,
-      page_size: 20,
+      page_size: 1,
       search: '帮助',
     });
     expect(document.querySelector('[role="alert"]')).toBeNull();

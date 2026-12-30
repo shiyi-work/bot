@@ -20,8 +20,8 @@ from botcore.bot.transport import (
 from botcore.bot.updates import handle_update
 from botcore.middleware.update import build_update_pipeline
 from botcore.models import TelegramBot
-from botcore.modules import module_enabled, module_snapshot
-from botcore.network import network_enabled
+from botcore.modules import module_snapshot
+from botcore.network import network_enabled_strict
 from botcore.network_health import generation, pulse
 from botcore.runtime_logging import RuntimeEventSink, RuntimeWarningLimiter, elapsed_ms, runtime_error_fields
 
@@ -62,7 +62,7 @@ class BotPoller:
 
 
 def _polling_enabled() -> bool:
-    return network_enabled("telegram") and module_enabled("telegram")
+    return network_enabled_strict("telegram")
 
 
 def _enabled_binding(bot: TelegramBot) -> QuerySet[TelegramBot]:

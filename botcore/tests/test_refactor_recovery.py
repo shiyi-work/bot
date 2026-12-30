@@ -27,7 +27,6 @@ from botcore.models import (
     TronNotification, TronSubscription, TronTransferEvent,
 )
 from botcore.modules import module_states, set_module
-from botcore.network import network_snapshot
 from botcore.network_health import generation
 from botcore.tests.test_tron_notification_events import RECIPIENT_HEX, SENDER_HEX, native_transfer
 from botcore.tests.tron_store_fake import MemoryTronStore
@@ -76,7 +75,8 @@ class LegacySwitchPreviewTests(TestCase):
         self.assertEqual(current["telegram"]["version"], 8)
         self.assertEqual(current["welcome"]["version"], 3)
         self.assertTrue(current["welcome"]["effective"])
-        self.assertEqual(network_snapshot()["telegram"], (True, 5))
+        # 新版不再按历史许可调度，回退时仍需保留旧值及版本。
+        self.assertEqual(NetworkSwitch.objects.values_list("enabled", "version").get(pk="telegram"), (True, 5))
         self.assertTrue(TelegramBot.objects.get(pk=bot.pk).enabled)
 
 
@@ -192,10 +192,12 @@ class PairedRecoveryTests(TransactionTestCase):
         migrations = set(MigrationRecorder(connection).applied_migrations())
         pair = _snapshot(self.store)
         self.advance_source()
+        # 源库只改变旧值，保留版本号，确保断言读取的是备份时点的副本。
+        self.assertEqual(NetworkSwitch.objects.filter(pk="telegram").update(enabled=False), 1)
         with _restore_copy(pair) as store:
             self.assertEqual(module_states(), states)
             self.assertEqual(set(MigrationRecorder(connection).applied_migrations()), migrations)
-            self.assertEqual(network_snapshot()["telegram"], (True, 5))
+            self.assertEqual(NetworkSwitch.objects.values_list("enabled", "version").get(pk="telegram"), (True, 5))
             self.assertEqual(generation("run_bot"), revision)
             self.assertNotIn("run_bot", worker_commands())
             self.assertTrue(TelegramBot.objects.get(pk=self.bot_id).enabled)
@@ -215,6 +217,7 @@ class PairedRecoveryTests(TransactionTestCase):
             self.assertIsNone(import_legacy_tron_records(store))
             self.assertEqual(_snapshot(store).redis, pair.redis)
             self.assertEqual(store.atomic(lambda txn: txn.next_id("events")), self.event.pk + 1)
+        self.assertEqual(NetworkSwitch.objects.values_list("enabled", "version").get(pk="telegram"), (False, 5))
         self.assertFalse(TelegramBot.objects.get(pk=self.bot_id).enabled)
         self.assertNotEqual(generation("run_bot"), revision)
         self.assertEqual(load_scan_cursor(self.store, 999)["next_block"], 111)

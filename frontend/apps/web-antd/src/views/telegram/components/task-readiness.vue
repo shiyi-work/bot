@@ -3,11 +3,10 @@ import { computed, shallowRef, watch } from 'vue';
 
 import { Button, Tag } from 'ant-design-vue';
 
-import { getNetworkControlsApi } from '#/api/network-control';
+import { getRuntimeStatusApi } from '#/api/runtime-status';
 import { useAuthStore } from '#/store';
 
 import { useLiveStatus } from '../use-live-status';
-import NetworkSettingsLink from './network-settings-link.vue';
 
 const props = defineProps<{ service: 'broadcast' | 'recharge' }>();
 const emit = defineEmits<{ blocked: [value: boolean] }>();
@@ -16,7 +15,7 @@ const allowed = computed(() => auth.can('settings.manage'));
 const refresh = shallowRef(0);
 const status = useLiveStatus(
   () => allowed.value,
-  getNetworkControlsApi,
+  getRuntimeStatusApi,
   () => refresh.value,
 );
 const isMessage = computed(() => props.service === 'broadcast');
@@ -60,7 +59,6 @@ watch(
           : '请核对 TRON 网络、扫块与到账核验进程。仍可查单和管理站内充值码。'
       }}
     </span>
-    <NetworkSettingsLink />
     <Button
       v-if="ready !== true && status !== undefined"
       type="link"

@@ -10,6 +10,7 @@ from botcore.bot.transport import TelegramTransport
 from botcore.bot.updates import handle_update
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.models import TelegramBot, TelegramGroupMember, TronAddress
+from botcore.tests.recharge_worker import simulate_recharge_worker
 
 
 def message(update_id, text, *, group=False):
@@ -70,7 +71,7 @@ class TelegramCommandTests(TestCase):
         self.assertEqual(self.transport.send_message.call_args.kwargs["text"], "https://example.test/")
 
     def test_monitor_and_recharge_preserve_arguments_and_skip_other_targets(self):
-        self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
+        self.enterContext(simulate_recharge_worker())
         address = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
         tx_id = "aB" * 32
         self.bot.buttons.create(text="监听", module="tron_monitor")

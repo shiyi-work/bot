@@ -136,8 +136,8 @@ function setupAccessGuard(router: Router) {
     updateMenus(router);
 
     if (to.path === LOGIN_PATH) {
-      // 本机免登录身份仍可通过登录页切换为具名管理员。
-      if (auth.session?.authenticated)
+      // 本机调试不建立登录会话，允许随时切换为普通员工。
+      if (auth.session?.authenticated && !auth.session.local_debug_admin)
         return loginDestination(to.query.redirect);
       return;
     }

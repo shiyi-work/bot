@@ -16,7 +16,6 @@ from botcore.bot.transport import telegram_bot_id_from_token
 from botcore.db_retry import retry_sqlite_write
 from botcore.models import TelegramBot, TelegramBotGroup, TelegramGroup
 from botcore.modules import module_revision
-from botcore.network import network_snapshot
 from botcore.tron.persistence import reserve_sqlite_write
 
 from .group_models import SubscriptionGroup, SubscriptionGroupDigest, SubscriptionGroupNotice as Notice
@@ -31,9 +30,7 @@ class GroupConflict(Exception):
 
 
 def delivery_revision():
-    enabled, version = network_snapshot()["telegram"]
-    modules = module_revision("subscriptions", "telegram")
-    return (version, modules) if enabled and modules else None
+    return module_revision("subscriptions", "telegram")
 
 
 def group_links():

@@ -29,6 +29,7 @@ from botcore.commerce.recharges import (
 from botcore.commerce.services import ShopOwner, format_sun, shop_summary
 from botcore.crypto import encrypt_text
 from botcore.models import NetworkSwitch, TelegramBot, TelegramUser, TronTransferEvent
+from botcore.tests.recharge_worker import simulate_recharge_worker
 from botcore.tests.test_confirmed_receipts import TRANSFER
 from botcore.tests.test_tron_notification_events import (
     MAINNET_USDT_HEX, RECIPIENT_HEX, SENDER_HEX, FakeTransferBlockProvider, native_transfer, usdt_transfer,
@@ -45,7 +46,7 @@ TX_ID = "a4" * 32
 
 class RechargeFixture:
     def setUp(self):
-        self.ready = self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
+        self.ready = self.enterContext(simulate_recharge_worker())
         self.bot = TelegramBot.objects.create(
             name="独立商城", enabled=True, telegram_id=101, token_ciphertext=encrypt_text("101:synthetic"),
         )

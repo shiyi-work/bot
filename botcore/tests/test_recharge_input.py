@@ -23,7 +23,7 @@ from botcore.commerce.recharges import (
 from botcore.models import (
     BotSupportSettings,
     BotSettings,
-    NetworkSwitch,
+    ModuleSwitch,
     PrivateSupportTask,
     TelegramBot,
     TelegramBotButton,
@@ -32,6 +32,7 @@ from botcore.models import (
 )
 from botcore.modules import module_snapshot
 from botcore.network_health import TTL, pulse
+from botcore.tests.recharge_worker import simulate_recharge_worker
 from botcore.tests.tron_store_fake import MemoryTronStore
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.confirmed_receipts import ConfirmedReceipt
@@ -95,7 +96,7 @@ class RechargeReadinessTests(RechargeInputFixture, TestCase):
         # 开单闸门会查询持久回执错误索引，使用内存仓库隔离这项读取。
         self.tron_store = MemoryTronStore()
         self.enterContext(patch("botcore.tron.redis_store.get_tron_store", return_value=self.tron_store))
-        self.permission = NetworkSwitch.objects.create(key="tron", enabled=True)
+        self.permission = ModuleSwitch.objects.create(key="tron", enabled=True)
         self.config, _ = BotSettings.objects.update_or_create(
             singleton_key=1, defaults={"tron_api_key": "synthetic", "tron_api_key_env_var": "SYNTHETIC_EMPTY"},
         )
@@ -156,7 +157,7 @@ class RechargeReadinessTests(RechargeInputFixture, TestCase):
 class RechargeInputTests(RechargeInputFixture, TestCase):
     def setUp(self):
         super().setUp()
-        self.ready = self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
+        self.ready = self.enterContext(simulate_recharge_worker())
 
     def test_verification_pause_blocks_new_prompts_old_buttons_and_old_amount_without_support_relay(self):
         guide = self.send("/shop_recharge")

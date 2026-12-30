@@ -74,20 +74,25 @@ def _is_direct_loopback_request(request: HttpRequest, *, allow_test_client: bool
         return False
 
 
-def is_local_launcher_request(request: HttpRequest) -> bool:
-    """仅接受开发启动器启用的直接回环访问。"""
+def _can_use_local_identity(request: HttpRequest) -> bool:
+    """过期或已注销的会话可能只剩 Cookie，两种本机身份都不能被这样的请求借用。"""
     return (
-        not settings.BOT_BACKOFFICE_REQUIRE_AUTH and settings.DEBUG
-        and settings.BOT_LOCAL_SUPPORT_SETTINGS and _is_direct_loopback_request(request)
+        not settings.BOT_BACKOFFICE_REQUIRE_AUTH and not getattr(request, "_bot_local_identity_blocked", False)
+        and settings.SESSION_COOKIE_NAME not in request.COOKIES
+        and SESSION_KEY not in request.session and not request.user.is_authenticated
+    )
+
+
+def is_local_launcher_request(request: HttpRequest) -> bool:
+    return (
+        settings.DEBUG and settings.BOT_LOCAL_SUPPORT_SETTINGS
+        and _can_use_local_identity(request) and _is_direct_loopback_request(request)
     )
 
 
 def is_local_backoffice_request(request: HttpRequest) -> bool:
     """正式环境和持有账号会话的请求始终依照账号授权。"""
-    if (
-        settings.BOT_BACKOFFICE_REQUIRE_AUTH or request.user.is_authenticated
-        or SESSION_KEY in request.session
-    ):
+    if not _can_use_local_identity(request):
         return False
     if request.META.get("SERVER_NAME") == "testserver" and "HTTP_HOST" not in request.META:
         return _is_direct_loopback_request(request, allow_test_client=True)

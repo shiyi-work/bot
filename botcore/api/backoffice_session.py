@@ -15,6 +15,7 @@ from django.views.decorators.http import require_http_methods
 from botcore.api.operator_access import (
     backoffice_request_capabilities,
     backoffice_user_capabilities,
+    can_manage_network,
     is_local_backoffice_request,
 )
 from botcore.modules import disabled_modules
@@ -39,11 +40,14 @@ def _status(request: HttpRequest, *, disabled: frozenset[str] | None = None) -> 
     profile = {
         "id": str(user.pk), "username": user.get_username(), "name": user.get_full_name() or user.get_username(),
     } if authenticated else None
+    debug_admin = authenticated and getattr(request, "_bot_debug_actor_id", None) == user.pk
     return JsonResponse({
         "authenticated": authenticated,
+        **({"local_debug_admin": True} if debug_admin else {}),
         "local_access": local_access,
         "user": profile,
         "capabilities": sorted(capabilities),
+        "can_manage_network_options": can_manage_network(request),
         "disabled_modules": sorted(disabled) if capabilities else [],
         "csrf_token": get_token(request),
     })

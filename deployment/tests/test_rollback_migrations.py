@@ -141,7 +141,7 @@ class SmokeScenarioTests(SimpleTestCase):
                 "a" * 40, '[project]\nversion = "1.3.0"',
             ]),
             patch.object(docker_smoke, "candidate_release") as synthetic,
-            self.assertRaisesMessage(RuntimeError, "与冒烟候选 2.7.8 不一致"),
+            self.assertRaisesMessage(RuntimeError, "与冒烟候选 2.7.9 不一致"),
         ):
             docker_smoke.smoke_candidate(Path("tmp"), Path("fixture"), Path("dist"), {})
         synthetic.assert_not_called()
@@ -180,7 +180,7 @@ class SmokeScenarioTests(SimpleTestCase):
                 available = [row["version"] for row in catalog["versions"]]
                 self.assertIn(original, available)
                 self.assertIn(target, available)
-                if scenario != "incompatible":
+                if scenario not in {"incompatible", "rollback-retry"}:
                     self.assertEqual(available[0], target)
             return CompletedProcess(command, 0, stdout="7 42\n")
 
@@ -209,11 +209,12 @@ class SmokeScenarioTests(SimpleTestCase):
 
     def test_candidate_browser_round_trip_stays_on_the_new_schema(self):
         self.assertEqual(self.browser_round_trip(image="smoke:local"), [
-            ("2.7.7", "2.7.8", "upgrade"),
-            ("2.7.8", "2.7.9", "switch"),
-            ("2.7.8", "2.7.7", "incompatible"),
-            ("2.7.8", "2.8.0", "corrupt"),
-            ("2.7.8", "2.8.1", "migration"),
+            ("2.7.8", "2.7.9", "upgrade"),
+            ("2.7.9", "2.7.8", "rollback-retry"),
+            ("2.7.9", "2.8.0", "switch"),
+            ("2.7.9", "2.7.7", "incompatible"),
+            ("2.7.9", "2.8.1", "corrupt"),
+            ("2.7.9", "2.8.2", "migration"),
         ])
 
     def test_historical_upgrade_and_rollback_matrices(self):

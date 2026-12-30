@@ -69,7 +69,7 @@ class SubscriptionGrantTests(TestCase):
         self.client.force_login(user)
         self.assertEqual(self.client.get(STAFF).status_code, 403)
         self.assertEqual(self.change(**{GRANT: True}).status_code, 403)
-        self.assertEqual(self.client.get("/api/network-controls/").status_code, 403)
+        self.assertEqual(self.client.get("/api/runtime-status/").status_code, 403)
 
     def test_grant_requires_csrf_and_is_unavailable_for_an_unnamed_account(self):
         admin = APIClient(enforce_csrf_checks=True)

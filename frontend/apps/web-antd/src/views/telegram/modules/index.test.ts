@@ -86,13 +86,6 @@ const broadcasts = {
   requires: ['telegram'],
 };
 const notices = { ...tron, key: 'private_notices', label: '私聊通知' };
-const accounts = { ...tron, key: 'accounts', label: 'Telegram 账号' };
-const login = {
-  ...tron,
-  key: 'telegram_account_network',
-  label: '账号登录与会话检查',
-  requires: ['accounts'],
-};
 const direct = {
   ...tron,
   key: 'private_messages',
@@ -103,15 +96,15 @@ const network = {
   active_recharges: 0,
   broadcast_ready: false,
   can_manage: true,
-  networks: [
+  services: [
     {
       key: 'telegram',
       label: 'Telegram Bot API',
       enabled: false,
       version: 14,
       source: 'database',
-      state: 'off',
-      detail: '网络许可已关闭',
+      state: 'waiting',
+      detail: '等待轮询心跳',
       workers: ['run_bot', 'process_private_messages'],
     },
   ],
@@ -120,27 +113,6 @@ const network = {
   workers: [],
 };
 let dispose: (() => void) | undefined;
-
-function loginNetwork(item = login, canManage = true) {
-  return {
-    data: {
-      ...network,
-      can_manage: canManage,
-      networks: [
-        {
-          ...network.networks[0],
-          key: login.key,
-          label: login.label,
-          enabled: item.enabled,
-          version: item.version,
-          state: item.enabled ? 'ready' : 'off',
-          detail: item.enabled ? '允许手动登录' : '账号登录已关闭',
-          workers: [],
-        },
-      ],
-    },
-  };
-}
 
 function allowNetworks() {
   vi.stubGlobal(
@@ -210,152 +182,50 @@ function moduleRow(label: string) {
   return row;
 }
 
-it('本机免登录可管理普通模块，手动账号联网只读并提供登录返回入口', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () =>
-      Response.json({
-        ...session,
-        authenticated: false,
-        local_access: true,
-        user: null,
-        capabilities: ['modules.manage', 'settings.manage'],
-      }),
-    ),
-  );
-  request
-    .mockResolvedValueOnce(response([accounts, login]))
-    .mockResolvedValueOnce(loginNetwork(login, false));
-  const { router } = await mountPage();
-  const entry = moduleRow(login.label);
-  expect(entry.textContent).toContain('修改网络许可需要具名员工超级管理员');
-  expect(entry.querySelector('a')?.getAttribute('href')).toBe(
-    router.resolve({ path: LOGIN_PATH, query: { redirect: '/admin/modules' } })
-      .href,
-  );
-  expect(switchFor(login.label).disabled).toBe(true);
-  expect(switchFor(accounts.label).disabled).toBe(false);
-  switchFor(login.label).click();
-  await nextTick();
-  expect(document.querySelector('.ant-modal')).toBeNull();
-  expect(request).toHaveBeenCalledTimes(2);
-});
-
-it.each([
-  ['无权限', loginNetwork(login, false), '需要具名员工超级管理员'],
-  ['缺少许可', { data: network }, '无法确认最新网络许可'],
-  [
-    '许可版本变化',
-    loginNetwork({ ...login, version: 8 }),
-    '无法确认最新网络许可',
-  ],
-] as const)(
-  '手动登录许可%s时不可写，其他模块仍可操作',
-  async (_, result, reason) => {
-    allowNetworks();
-    request
-      .mockResolvedValueOnce(response([accounts, login]))
-      .mockResolvedValueOnce(result);
-    await mountPage();
-    await vi.waitFor(() =>
-      expect(moduleRow(login.label).textContent).toContain(reason),
-    );
-    expect(switchFor(login.label).disabled).toBe(true);
-    expect(switchFor(accounts.label).disabled).toBe(false);
-    switchFor(login.label).click();
-    expect(request).toHaveBeenCalledTimes(2);
-  },
-);
-
-it('手动登录许可在确认期间撤销时关闭旧确认，继续保留其他模块开关', async () => {
+it('从服务状态展示有待配置的冻结采集任务，不把扫块心跳当成采集成功', async () => {
   allowNetworks();
-  request
-    .mockResolvedValueOnce(response([accounts, login]))
-    .mockResolvedValueOnce(loginNetwork());
-  await mountPage();
-  await vi.waitFor(() => expect(switchFor(login.label).disabled).toBe(false));
-  switchFor(login.label).click();
-  await vi.waitFor(() =>
-    expect(document.querySelector('.ant-modal-footer')).not.toBeNull(),
-  );
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => Response.json(session)),
-  );
-  await useAuthStore().refreshSession();
-  await vi.waitFor(() =>
-    expect(document.querySelector('.ant-modal-footer')).toBeNull(),
-  );
-  expect(switchFor(login.label).disabled).toBe(true);
-  expect(switchFor(accounts.label).disabled).toBe(false);
-  expect(request).toHaveBeenCalledTimes(2);
-});
-
-it('手动登录许可保存时撤销联网管理权限，提示复查且不采纳迟到的回执', async () => {
-  allowNetworks();
-  const closed = { ...login, version: 8, enabled: false, effective: false };
-  let finish!: () => void;
-  request
-    .mockResolvedValueOnce(response([accounts, login]))
-    .mockResolvedValueOnce(loginNetwork())
-    .mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = () => resolve(response([accounts, closed]));
-        }),
-    );
+  const worker = {
+    key: 'monitor_freeze_sources',
+    label: '冻结预警采集',
+    state: 'waiting',
+    detail: '请先配置交易池节点或账号',
+    heartbeat_at: null,
+  };
+  request.mockResolvedValueOnce(response([tron])).mockResolvedValueOnce({
+    data: {
+      ...network,
+      services: [
+        {
+          ...network.services[0],
+          key: 'tron',
+          label: 'TRON 只读网络',
+          state: 'running',
+          detail: '扫块正常',
+          workers: [worker.key],
+        },
+      ],
+      workers: [worker],
+    },
+  });
   const { host } = await mountPage();
-  await vi.waitFor(() => expect(switchFor(login.label).disabled).toBe(false));
-  switchFor(login.label).click();
-  await vi.waitFor(() =>
-    expect(document.querySelector('.ant-modal-footer')).not.toBeNull(),
-  );
-  getButton('.ant-modal-footer button:last-child').click();
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => Response.json(session)),
-  );
-  await useAuthStore().refreshSession();
-  finish();
-  await vi.waitFor(() =>
-    expect(host.textContent).toContain('网络许可或修改权限已变化'),
-  );
-  expect(switchFor(login.label).disabled).toBe(true);
-  expect(switchFor(login.label).getAttribute('aria-checked')).toBe('true');
-  expect(useAuthStore().moduleEnabled(login.key)).toBe(true);
-  expect(document.body.textContent).not.toContain('已保存账号登录');
-  expect(request).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expect(host.textContent).toContain(worker.detail));
+  expect(host.textContent).toContain('冻结预警采集 · 等待就绪');
+  expect(host.textContent).toContain('扫块正常');
 });
 
-it('手动登录许可与网络接口版本一致时允许具名管理员保存并核对新状态', async () => {
+it('业务模块管理不展示独立联网开关，状态查询不触发配置写入', async () => {
   allowNetworks();
-  const closed = { ...login, version: 8, enabled: false, effective: false };
   request
-    .mockResolvedValueOnce(response([accounts, login]))
-    .mockResolvedValueOnce(loginNetwork())
-    .mockResolvedValueOnce(response([accounts, closed]))
-    .mockResolvedValueOnce(loginNetwork(closed));
-  await mountPage();
-  await vi.waitFor(() => expect(switchFor(login.label).disabled).toBe(false));
-  switchFor(login.label).click();
-  await vi.waitFor(() =>
-    expect(document.querySelector('.ant-modal-footer')).not.toBeNull(),
-  );
-  getButton('.ant-modal-footer button:last-child').click();
-  await vi.waitFor(() =>
-    expect(moduleRow(login.label).textContent).toContain('账号登录已关闭'),
-  );
-  await vi.waitFor(() => expect(switchFor(login.label).disabled).toBe(false));
-  expect(switchFor(login.label).getAttribute('aria-checked')).toBe('false');
-  expect(request).toHaveBeenNthCalledWith(
-    3,
-    expect.objectContaining({
-      url: '/modules/telegram_account_network/',
-      method: 'PATCH',
-      data: { enabled: false, version: 7 },
-    }),
-  );
-  expect(request).toHaveBeenCalledTimes(4);
+    .mockResolvedValueOnce(response([polling]))
+    .mockResolvedValueOnce({ data: network });
+  const { host } = await mountPage();
+  await vi.waitFor(() => expect(host.textContent).toContain('等待轮询心跳'));
+  expect(host.querySelector('[aria-label="账号登录与会话检查"]')).toBeNull();
+  expect(host.textContent).not.toContain('网络调用');
+  expect(request.mock.calls.map(([call]) => call.url)).toEqual([
+    '/modules/',
+    '/runtime-status/',
+  ]);
 });
 
 it('五项旧开关只有常驻和历史记录，轮询与投递独立于机器人管理，业务模块关闭后仍保留开关', async () => {
@@ -382,7 +252,7 @@ it('五项旧开关只有常驻和历史记录，轮询与投递独立于机器�
   expect(request).toHaveBeenCalledOnce();
 });
 
-it('旧开关全部关闭后常驻路由仍按权限显示，禁用可选菜单与直达，不放宽权限', async () => {
+it('旧开关全部关闭后保留有权访问的常驻路由和群发撤销入口，其他可选页面仍被拒绝', async () => {
   const router = newRouter();
   const capabilities = [
     'bots.read',
@@ -419,14 +289,22 @@ it('旧开关全部关闭后常驻路由仍按权限显示，禁用可选菜单�
   const paths = [
     'telegram-bots',
     'telegram-buttons',
+    'broadcasts',
     'telegram-users',
     'telegram-groups',
     'telegram-group-members',
     'modules',
-    'settings?tab=network',
+    'settings',
     'logs',
     'releases',
   ];
+  // 只替换本用例中不挂载的页面，保留真实的路由匹配、守卫和菜单。
+  const pagePaths = new Set(paths.map((path) => `/admin/${path}`));
+  for (const record of router.getRoutes()) {
+    if (pagePaths.has(record.path) && record.components?.default) {
+      record.components = { ...record.components, default: RouterView };
+    }
+  }
   for (const path of paths) {
     await router.push(`/admin/${path}`);
     expect(router.currentRoute.value.fullPath).toBe(`/admin/${path}`);
@@ -436,12 +314,10 @@ it('旧开关全部关闭后常驻路由仍按权限显示，禁用可选菜单�
       ? menu.children.map((child) => child.path)
       : [menu.path],
   );
-  expect(menus.toSorted()).toEqual(
-    paths.map((path) => `/admin/${path.split('?')[0]}`).toSorted(),
-  );
+  expect(menus.toSorted()).toEqual([...pagePaths].toSorted());
+  expect(useAuthStore().moduleEnabled('broadcasts')).toBe(false);
   for (const path of [
     'telegram-accounts',
-    'broadcasts',
     'private-notices',
     'bark',
     'tron-addresses',
@@ -487,7 +363,7 @@ it('另一个窗口变更开关后，丢弃尚未提交的旧确认，重新核�
   );
 });
 
-it('保存轮询模块后单独核对网络许可，不能把模块条件满足写成已运行', async () => {
+it('保存轮询模块后单独核对任务心跳，不能把模块条件满足写成已运行', async () => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async () =>
@@ -510,7 +386,9 @@ it('保存轮询模块后单独核对网络许可，不能把模块条件满足�
     .mockResolvedValueOnce(response([polling]))
     .mockResolvedValueOnce({ data: network });
   const { host } = await mountPage();
-  await vi.waitFor(() => expect(host.textContent).toContain('网络许可已关闭'));
+  await vi.waitFor(() =>
+    expect(host.textContent).toContain('请先核对业务模块及依赖'),
+  );
   expect(host.querySelector('a[href="/admin/telegram-bots"]')).not.toBeNull();
   switchFor(polling.label).click();
   await vi.waitFor(() =>
@@ -522,16 +400,16 @@ it('保存轮询模块后单独核对网络许可，不能把模块条件满足�
   getButton('.ant-modal-footer button:last-child').click();
   await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
   await vi.waitFor(() => expect(host.textContent).toContain('模块条件已满足'));
-  expect(host.textContent).toContain('网络许可已关闭');
-  expect(host.textContent).toContain('版本 14');
+  expect(host.textContent).toContain('等待轮询心跳');
+  expect(host.textContent).not.toContain('版本 14');
   expect(host.textContent).toContain('版本 7');
   expect(host.textContent).not.toContain('运行中');
   expect(document.querySelector('.ant-message-success')).toBeNull();
   expect(
     host.querySelector('.module-runtime a[href="/admin/settings?tab=network"]'),
-  ).not.toBeNull();
+  ).toBeNull();
   expect(request).toHaveBeenLastCalledWith(
-    expect.objectContaining({ url: '/network-controls/' }),
+    expect.objectContaining({ url: '/runtime-status/' }),
   );
 });
 
@@ -593,7 +471,10 @@ it('旧目录暂停单发时保留独立开关，重开需明确核对待发影�
     ),
   );
   expect(document.querySelector('.ant-modal')?.textContent).toContain(
-    '继续投递旧消息',
+    '启用后可能立即投递积压消息',
+  );
+  expect(document.querySelector('.ant-modal')?.textContent).toContain(
+    '停止投递并防止监督器自动重启',
   );
   getButton('.ant-modal-footer button:first-child').click();
   await vi.waitFor(() => expect(switchFor(direct.label).disabled).toBe(false));
@@ -608,9 +489,9 @@ it('心跳失效、网络接口异常和撤销权限分别展示，无权限不�
     .mockResolvedValueOnce({
       data: {
         ...network,
-        networks: [
+        services: [
           {
-            ...network.networks[0],
+            ...network.services[0],
             enabled: true,
             state: 'waiting',
             detail: '等待任务',
@@ -635,7 +516,7 @@ it('心跳失效、网络接口异常和撤销权限分别展示，无权限不�
   expect(host.textContent).toContain('心跳失效');
   getButton('.management-toolbar button.ant-btn', host).click();
   await vi.waitFor(() =>
-    expect(host.textContent).toContain('无法确认网络与任务状态'),
+    expect(host.textContent).toContain('无法确认运行状态'),
   );
   expect(host.textContent).not.toContain('私有服务错误');
   vi.stubGlobal(
@@ -662,7 +543,7 @@ it('刷新失败不再用旧配置宣称条件满足或继续混用新心跳，�
     .mockResolvedValueOnce({ data: network });
   const { host } = await mountPage();
   const reload = getButton('.management-toolbar button.ant-btn', host);
-  await vi.waitFor(() => expect(host.textContent).toContain('网络许可已关闭'));
+  await vi.waitFor(() => expect(host.textContent).toContain('等待轮询心跳'));
   reload.click();
   await vi.waitFor(() => expect(host.textContent).toContain('当前状态未知'));
   expect(host.textContent).toContain('仅显示上次读取的配置');
@@ -671,7 +552,7 @@ it('刷新失败不再用旧配置宣称条件满足或继续混用新心跳，�
   expect(switchFor(polling.label).disabled).toBe(true);
   expect(request).toHaveBeenCalledTimes(3);
   reload.click();
-  await vi.waitFor(() => expect(host.textContent).toContain('网络许可已关闭'));
+  await vi.waitFor(() => expect(host.textContent).toContain('等待轮询心跳'));
   expect(host.textContent).toContain('模块条件已满足');
   expect(switchFor(polling.label).disabled).toBe(false);
   expect(request).toHaveBeenCalledTimes(5);
@@ -706,9 +587,9 @@ it.each([
         data: {
           ...network,
           broadcast_ready: enabled,
-          networks: [
+          services: [
             {
-              ...network.networks[0],
+              ...network.services[0],
               enabled: true,
               state: 'running',
               detail: '共享轮询运行中',
@@ -719,7 +600,9 @@ it.each([
       });
     await mountPage();
     const entry = moduleRow(broadcasts.label);
-    await vi.waitFor(() => expect(entry.textContent).toContain('许可开启'));
+    await vi.waitFor(() =>
+      expect(entry.textContent).toContain('Telegram Bot API'),
+    );
     if (condition === 'running') {
       expect(entry.textContent).toContain('消息投递已就绪');
       expect(entry.querySelector('time')?.dateTime).toBe(task.heartbeat_at);
@@ -727,7 +610,7 @@ it.each([
       expect(entry.textContent).not.toContain('消息投递已就绪');
       expect(entry.textContent).not.toContain('运行中');
       expect(entry.textContent).toContain(
-        enabled ? '汇总状态与任务心跳不一致' : '此许可不代表本模块已生效',
+        enabled ? '汇总状态与任务心跳不一致' : '请先核对业务模块及依赖',
       );
     }
   },
@@ -764,9 +647,9 @@ it.each([
   request.mockResolvedValueOnce(response([polling])).mockResolvedValueOnce({
     data: {
       ...network,
-      networks: [
+      services: [
         {
-          ...network.networks[0],
+          ...network.services[0],
           enabled: true,
           state: 'running',
           detail: '轮询正常',
@@ -780,7 +663,9 @@ it.each([
   });
   await mountPage();
   const entry = moduleRow(polling.label);
-  await vi.waitFor(() => expect(entry.textContent).toContain('许可开启'));
+  await vi.waitFor(() =>
+    expect(entry.textContent).toContain('Telegram Bot API'),
+  );
   if (mode === 'paused' || mode === 'resumed') {
     expect(entry.textContent).toContain('轮询正常');
     expect(entry.textContent).not.toContain('status_unknown');
@@ -840,7 +725,7 @@ it.each([
   expect(useAuthStore().moduleEnabled('lightsail')).toBe(false);
 });
 
-it('总览隐藏关闭的 TRON 和账号入口，同时保留机器人、目录、运行设置入口', async () => {
+async function mountOverview(capabilities: readonly string[]) {
   const { default: Overview } = await import('../overview/index.vue');
   const router = newRouter();
   const disabled = ['telegram', 'directory', 'settings', 'tron', 'accounts'];
@@ -849,14 +734,7 @@ it('总览隐藏关闭的 TRON 和账号入口，同时保留机器人、目录�
     vi.fn(async () =>
       Response.json({
         ...session,
-        capabilities: [
-          ...session.capabilities,
-          'bots.read',
-          'directory.read',
-          'settings.manage',
-          'tron.read',
-          'accounts.manage',
-        ],
+        capabilities: ['dashboard.read', ...capabilities],
         disabled_modules: disabled,
       }),
     ),
@@ -881,11 +759,50 @@ it('总览隐藏关闭的 TRON 和账号入口，同时保留机器人、目录�
   app.mount(host);
   dispose = () => app.unmount();
   await vi.waitFor(() => expect(host.textContent).toContain('配置已开启'));
+  return host;
+}
+
+it.each([
+  ['有两项权限', ['settings.manage', 'modules.manage'], true, true],
+  ['仅允许运行设置', ['settings.manage'], false, true],
+  ['仅允许模块管理', ['modules.manage'], false, false],
+  ['没有两项权限', [], false, false],
+] as const)(
+  '总览在%s时分别显示进程状态指引和运行设置入口',
+  async (_, capabilities, showRuntime, showSettings) => {
+    const host = await mountOverview(capabilities);
+    const runtime = host.querySelector('a[href="/admin/modules"]');
+    const settings = host.querySelector('a[href="/admin/settings"]');
+    if (showRuntime) {
+      expect(runtime?.textContent).toContain('查看进程状态');
+      expect(host.textContent).not.toContain('请联系管理员');
+    } else {
+      expect(runtime).toBeNull();
+      expect(host.textContent).not.toContain('模块管理');
+      expect(host.textContent).toContain('请联系管理员核对进程状态');
+    }
+    if (showSettings) {
+      expect(settings?.textContent).toContain('打开运行设置');
+    } else {
+      expect(settings).toBeNull();
+    }
+  },
+);
+
+it('总览隐藏关闭的 TRON 和账号入口，同时保留机器人、目录、运行设置入口', async () => {
+  const host = await mountOverview([
+    'modules.manage',
+    'bots.read',
+    'directory.read',
+    'settings.manage',
+    'tron.read',
+    'accounts.manage',
+  ]);
   for (const path of [
     'telegram-bots',
     'telegram-users',
     'telegram-groups',
-    'settings?tab=network',
+    'settings',
   ]) {
     expect(host.querySelector(`a[href="/admin/${path}"]`)).not.toBeNull();
   }

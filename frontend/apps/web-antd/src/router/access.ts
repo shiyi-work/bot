@@ -43,11 +43,6 @@ export function routeRestriction(
       type: 'module',
       reason: '订单中心可读取的订单来源均已关闭',
     } as const;
-  if (moduleKey === 'broadcasts' && disabled.includes('telegram'))
-    return {
-      type: 'module',
-      reason: '消息群发依赖的机器人轮询与投递已关闭',
-    } as const;
   return { type: 'module', reason: `“${title}”模块已关闭` } as const;
 }
 

@@ -1,7 +1,7 @@
 """用假 Telegram 回调验证个人中心和商城的钱包查询。"""
 
 from itertools import count
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
@@ -13,6 +13,7 @@ from botcore.commerce.models import ShopAccount, ShopProduct
 from botcore.commerce.recharges import ShopReceivingAddress, reject_recharge
 from botcore.commerce.services import ShopOwner, credit_balance, get_shop_account, place_order
 from botcore.models import TelegramBot, TelegramBotButton, TelegramUser
+from botcore.tests.recharge_worker import simulate_recharge_worker
 from botcore.tron.addresses import hex_to_address
 
 
@@ -63,7 +64,7 @@ class WalletMenuTests(TestCase):
         self.assertFalse(ShopAccount.objects.exists())
 
     def test_profile_deposit_uses_standalone_recharge_when_shop_is_disabled(self):
-        self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
+        self.enterContext(simulate_recharge_worker())
         self.shop.enabled = False
         self.shop.save(update_fields=["enabled"])
         TelegramBotButton.objects.create(

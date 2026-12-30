@@ -95,12 +95,12 @@ class Command(BaseCommand):
         try:
             enabled = network_enabled_strict("tron")
         except DatabaseError:
-            # 网络许可读失败交给常驻循环重试，实际扫块前仍须再次获得明确许可。
+            # 业务模块读取失败交给常驻循环重试，实际扫块前仍须复核状态。
             enabled = True
         if not enabled:
             write_runtime_event(
                 self.stdout, LOG_COMPONENT, "INFO", "tron.scan_disabled",
-                "TRON 扫块器未启动，TRON 网络访问未开启。请在运行设置中开启只读网络。",
+                "TRON 扫块器未启动，TRON 模块不可用。请在模块管理中检查地址监控。",
             )
             return
 
@@ -139,7 +139,7 @@ class Command(BaseCommand):
         reload_config = True
         revision = None
         announced = False
-        network_race_waiting = False
+        module_race_waiting = False
         warnings = RuntimeWarningLimiter()
         next_progress_at = float("-inf")
         recharges = RechargeWorker(self._recharge_event)
@@ -166,20 +166,20 @@ class Command(BaseCommand):
                 try:
                     current = generation(SCANNER) if not once else None
                     if not network_enabled_strict("tron"):
-                        if once or (not announced and not network_race_waiting):
-                            raise CommandError("TRON network is disabled. 请在运行设置中开启 TRON 只读网络。")
+                        if once or (not announced and not module_race_waiting):
+                            raise CommandError("TRON 地址监控模块已关闭。请在模块管理中检查。")
                         if provider is not None:
                             recharges.close()
                         provider = store = None
                         reload_config = True
-                        pulse(SCANNER, state="waiting", reason="network_disabled", generation=current)
-                        pulse("recharge", state="waiting", reason="network_disabled", generation=current)
-                        if warnings.permits("network_disabled"):
-                            self._event("INFO", "tron.scan_paused", "TRON 网络已关闭，等待恢复。")
+                        pulse(SCANNER, state="waiting", reason="module_disabled", generation=current)
+                        pulse("recharge", state="waiting", reason="module_disabled", generation=current)
+                        if warnings.permits("module_disabled"):
+                            self._event("INFO", "tron.scan_paused", "TRON 地址监控模块已关闭，等待恢复。")
                         wait(IDLE_POLL_SECONDS)
                         continue
-                    # 许可已明确恢复后，后续配置错误应按首次启动错误处理。
-                    network_race_waiting = False
+                    # 模块已明确恢复后，后续配置错误应按首次启动错误处理。
+                    module_race_waiting = False
                     disabled = disabled_modules()
                     if "tron" in disabled:
                         if once:
@@ -214,16 +214,16 @@ class Command(BaseCommand):
                     )
                     if isinstance(error, TronConfigurationError) and not once and not announced:
                         try:
-                            network_disabled = not network_enabled_strict("tron")
-                            observed_revision = current if network_disabled else generation(SCANNER)
+                            module_disabled = not network_enabled_strict("tron")
+                            observed_revision = current if module_disabled else generation(SCANNER)
                         except DatabaseError:
-                            network_disabled = False
+                            module_disabled = False
                             observed_revision = current
-                        if network_disabled or observed_revision != current:
-                            # 首次配置与关网或换配置重叠时重新加载。
+                        if module_disabled or observed_revision != current:
+                            # 首次配置与停用模块或换配置重叠时重新加载。
                             # 代际未变的配置错误继续使用首次启动的失败语义。
-                            network_race_waiting = True
-                            reason = "network_disabled" if network_disabled else "configuration"
+                            module_race_waiting = True
+                            reason = "module_disabled" if module_disabled else "configuration"
                             pulse(SCANNER, state="waiting", reason=reason, generation=observed_revision)
                             pulse("recharge", state="waiting", reason=reason, generation=observed_revision)
                             wait(IDLE_POLL_SECONDS)
@@ -232,7 +232,7 @@ class Command(BaseCommand):
                         pulse("recharge", state="waiting", reason=reason, generation=current)
                         pulse(SCANNER, state="waiting", reason=reason)
                     # 直接常驻命令首次启动失败仍要快速报错。已经成功启动后，
-                    # 配置重载期间的网络竞态应进入等待并在恢复后继续运行。
+                    # 配置重载期间停用模块时应进入等待并在恢复后继续运行。
                     if once or (
                         stop_event is None and not announced and not isinstance(error, DatabaseError)
                     ):

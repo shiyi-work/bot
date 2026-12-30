@@ -11,7 +11,7 @@ from botcore.api.operator_access import (
     BACKOFFICE_ROLE_PERMISSIONS, SUBSCRIPTION_RESOLVER_GROUP, is_local_backoffice_request, is_named_staff_admin,
 )
 from botcore.api.pagination import StandardPagination
-from botcore.services.staff import StaffValidationError, active_superusers, save_staff
+from botcore.services.staff import StaffValidationError, active_superusers, is_debug_operator, save_staff
 
 
 ROLE_NAMES = tuple(BACKOFFICE_ROLE_PERMISSIONS)
@@ -36,6 +36,8 @@ class StaffSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        if is_debug_operator(instance):
+            data["is_debug_operator"] = True
         groups = {group.name for group in instance.groups.all()}
         data["roles"] = sorted(groups.intersection(ROLE_NAMES))
         data["can_resolve_subscriptions"] = SUBSCRIPTION_RESOLVER_GROUP in groups

@@ -4,12 +4,19 @@ import type {
   RechargeBot,
 } from '#/api/commerce-recharges';
 
-import { createApp, h, nextTick, shallowRef } from 'vue';
+import { nextTick, shallowRef } from 'vue';
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router';
 
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest';
 
-import { button, choose, click, input } from './commerce-test-helpers';
+import { createPageTestApp } from '../page-test-helpers';
+import {
+  button,
+  choose,
+  click,
+  input,
+  pendingRequest,
+} from './commerce-test-helpers';
 import Recharges from './recharges.vue';
 
 const request = vi.hoisted(() => vi.fn());
@@ -17,7 +24,7 @@ const can = vi.hoisted(() => vi.fn());
 const network = vi.hoisted(() =>
   vi.fn().mockResolvedValue({ recharge_ready: true }),
 );
-vi.mock('#/api/network-control', () => ({ getNetworkControlsApi: network }));
+vi.mock('#/api/runtime-status', () => ({ getRuntimeStatusApi: network }));
 const userId = shallowRef<string>();
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/store', () => ({
@@ -54,7 +61,7 @@ async function mountPage(query = '') {
   await router.push(path + query);
   const host = document.createElement('div');
   document.body.append(host);
-  const app = createApp({ render: () => h(RouterView) }).use(router);
+  const app = createPageTestApp(RouterView).use(router);
   app.mount(host);
   unmount = () => app.unmount();
   return router;
@@ -70,20 +77,20 @@ afterEach(() => {
   can.mockReset();
 });
 
-const bot: RechargeBot = {
+const bot = {
   id: 101,
   name: '机器人测试',
   telegram_bot_id: '9007199254740993',
-};
-const secondBot: RechargeBot = {
+} satisfies RechargeBot;
+const secondBot = {
   ...bot,
   id: 102,
   telegram_bot_id: '9007199254740994',
-};
+} satisfies RechargeBot;
 const address: RechargeAddress = {
   bot: bot.id,
   telegram_bot_id: bot.telegram_bot_id,
-  address: 'T' + 'a'.repeat(33),
+  address: `T${'a'.repeat(33)}`,
   enabled: true,
 };
 const pending: CommerceRecharge = {
@@ -106,11 +113,11 @@ const pending: CommerceRecharge = {
   requested_amount: '9007199254.74',
   reviewed_at: null,
   status: 'pending',
-  telegram_bot_id: bot.telegram_bot_id!,
+  telegram_bot_id: bot.telegram_bot_id,
   telegram_user_id: '9007199254740995',
   tx_id: null,
 };
-const credited: CommerceRecharge = {
+const credited = {
   ...pending,
   amount: pending.expected_amount,
   block_number: '88899901',
@@ -128,7 +135,7 @@ const credited: CommerceRecharge = {
     sent_at: null,
     status: 'pending',
   },
-};
+} satisfies CommerceRecharge;
 const botsPath = '/commerce/recharge-bots/';
 const ordersPath = '/commerce/recharges/';
 const detailPath = `${ordersPath}${pending.order_number}/`;
@@ -219,7 +226,7 @@ it('默认查询全部机器人，按列表记录的归属打开详情并保留�
     ...pending,
     bot: secondBot.id,
     order_number: 'RCBOT2',
-    telegram_bot_id: secondBot.telegram_bot_id!,
+    telegram_bot_id: secondBot.telegram_bot_id,
   };
   request
     .mockResolvedValueOnce(page([other, pending]))
@@ -241,7 +248,7 @@ it('默认查询全部机器人，按列表记录的归属打开详情并保留�
     ),
   );
   expect(request.mock.lastCall?.[0]).toMatchObject({
-    url: ordersPath + 'RCBOT2/',
+    url: `${ordersPath}RCBOT2/`,
     params: { bot: 102 },
   });
 });
@@ -304,7 +311,8 @@ it('从全部机器人选定收款目标并清除选择，地址和订单随之�
   });
   expect(table()).toContain(pending.order_number);
   expect(button('收款设置')).toBeDefined();
-  const clear = document.querySelector('.ant-select-clear')!;
+  const clear = document.querySelector('.ant-select-clear');
+  assert.isNotNull(clear);
   clear.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
   await vi.waitFor(() =>
     expect(router.currentRoute.value.query).toEqual({ source: 'test' }),
@@ -348,7 +356,7 @@ it('指定的机器人不存在、ID 无效或返回其他机器人的订单时�
     expect(document.querySelector('table')).toBeNull();
     expect(request).toHaveBeenCalledTimes(1);
   }
-  await router.replace(path + '?bot=101');
+  await router.replace(`${path}?bot=101`);
   await vi.waitFor(() => expect(body()).toContain('充值订单加载失败'));
   expect(body()).not.toContain(pending.order_number);
   await click('重试');
@@ -381,7 +389,7 @@ it('刷新订单展示实际入账、链上凭证和通知结果，不出现人�
     params: { bot: 101 },
   });
   expect(table()).toContain('已入账');
-  expect(body()).toContain(credited.notification!.balance);
+  expect(body()).toContain(credited.notification.balance);
   expect(body()).toContain(credited.telegram_bot_id);
   expect(body()).toContain(credited.tx_id);
   expect(body()).toContain(credited.block_number);
@@ -401,7 +409,7 @@ it('切换同名机器人会关闭旧详情并拒绝串单，旧详情回包不�
     ...pending,
     order_number: 'RCBOT2',
     bot: 102,
-    telegram_bot_id: secondBot.telegram_bot_id!,
+    telegram_bot_id: secondBot.telegram_bot_id,
   };
   request
     .mockResolvedValueOnce(page([bot]))
@@ -416,7 +424,7 @@ it('切换同名机器人会关闭旧详情并拒绝串单，旧详情回包不�
     .mockResolvedValueOnce({ data: credited });
   const router = await mountPage('?bot=101');
   await click('详情');
-  await router.replace(path + '?bot=102');
+  await router.replace(`${path}?bot=102`);
   await vi.waitFor(() => expect(table()).toContain(other.order_number));
   expect(request.mock.calls[2]?.[0].signal.aborted).toBe(true);
   finish({ data: credited });
@@ -427,7 +435,7 @@ it('切换同名机器人会关闭旧详情并拒绝串单，旧详情回包不�
 
 it('登录的员工超管可以配置地址，核对后携带原状态和身份防止并发覆盖', async () => {
   can.mockReturnValue(true);
-  const next = 'T' + 'b'.repeat(33);
+  const next = `T${'b'.repeat(33)}`;
   let finish!: (value: { data: RechargeAddress }) => void;
   request.mockImplementation(({ url, method }) => {
     if (url === botsPath) return page([bot]);
@@ -448,7 +456,8 @@ it('登录的员工超管可以配置地址，核对后携带原状态和身份�
   await click('核对设置');
   expect(body()).toContain(bot.telegram_bot_id);
   expect(body()).toContain('已创建的订单仍使用下单时的收款地址');
-  const confirm = button('确认保存')!;
+  const confirm = button('确认保存');
+  assert.isDefined(confirm);
   confirm.click();
   confirm.click();
   await nextTick();
@@ -490,7 +499,7 @@ it('链上充值核验未就绪时仍可查历史、管理站内充值码和收�
   expect(button('充值码管理')?.disabled).toBe(false);
   expect(
     document.querySelector('a[href="/admin/settings?tab=network"]'),
-  ).not.toBeNull();
+  ).toBeNull();
 });
 
 it('停用地址遇到未知响应时先重新读取，不允许重复写入旧配置', async () => {
@@ -507,7 +516,11 @@ it('停用地址遇到未知响应时先重新读取，不允许重复写入旧�
   });
   await mountPage('?bot=101');
   await click('收款设置');
-  document.querySelector<HTMLButtonElement>('[aria-label="启用收款"]')!.click();
+  const toggle = document.querySelector<HTMLButtonElement>(
+    '[aria-label="启用收款"]',
+  );
+  assert.isNotNull(toggle);
+  toggle.click();
   await nextTick();
   await click('核对设置');
   await click('确认保存');
@@ -626,10 +639,10 @@ it('初次配置保留空地址与原停用状态，字段校验失败后可更�
     if (url === botsPath) return page([bot]);
     if (url === ordersPath) return page([]);
     if (method === 'PUT')
-      throw {
+      throw Object.assign(new Error('收款地址无效。'), {
         isAxiosError: true,
         response: { status: 400, data: { address: ['收款地址无效。'] } },
-      };
+      });
     return { data: { ...address, address: '', enabled: false } };
   });
   await mountPage('?bot=101');
@@ -654,12 +667,12 @@ it('初次配置保留空地址与原停用状态，字段校验失败后可更�
 
 it('充值码入口仅在选定机器人后显示，切换机器人后丢弃旧渠道响应', async () => {
   can.mockReturnValue(true);
-  const old = Promise.withResolvers<{ data: object }>();
+  const old = pendingRequest<{ data: object }>();
   request.mockImplementation(({ url, params }) => {
     if (url === botsPath)
       return page(params.id === 102 ? [secondBot] : [bot, secondBot]);
     if (url === addressPath) return { data: address };
-    if (url === botsPath + '102/address/') {
+    if (url === `${botsPath}102/address/`) {
       return {
         data: {
           ...address,
@@ -682,10 +695,10 @@ it('充值码入口仅在选定机器人后显示，切换机器人后丢弃旧�
   });
   const router = await mountPage();
   expect(button('充值码管理')).toBeUndefined();
-  await router.replace(path + '?bot=101');
+  await router.replace(`${path}?bot=101`);
   await click('充值码管理');
   await vi.waitFor(() => expect(body()).toContain('充值码渠道'));
-  await router.replace(path + '?bot=102');
+  await router.replace(`${path}?bot=102`);
   await vi.waitFor(() => expect(body()).not.toContain('充值码渠道'));
   await click('充值码管理');
   await vi.waitFor(() =>

@@ -33,6 +33,7 @@ class ReleaseMatrix:
     corrupt: str
     broken: str
     incompatible: tuple[str, ...] = ()
+    baseline_compatible: bool = False
 
 
 # 历史清单只由对应标签的打包器和托管镜像演练，当前更新器必须保留历史摘要校验。
@@ -44,10 +45,18 @@ HISTORY_23 = ReleaseMatrix(
 HISTORY_25 = ReleaseMatrix(
     "1.3.0", "2.5.0", "2.5.1", "2.5.2", "2.5.3", ("2.4.0", "2.3.0", *HISTORY_23.incompatible),
 )
-CURRENT = ReleaseMatrix("2.7.7", "2.7.8", "2.7.9", "2.8.0", "2.8.1")
+CURRENT = ReleaseMatrix("2.7.8", "2.7.9", "2.8.0", "2.8.1", "2.8.2", ("2.7.7",), baseline_compatible=True)
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000
+# 首次部署包含依赖安装、迁移和 Web 预加载。外层还需给制品源和 Docker 健康探测留时间。
+START_PERIOD_SECONDS = 420
+JOB_TIMEOUT_SECONDS = 300
+
+
+def browser_timeout(scenario: str) -> int:
+    jobs = 2 if scenario in {"rollback-retry", "switch"} else 1
+    return jobs * JOB_TIMEOUT_SECONDS + 60
 
 
 def tagged_release(temporary: Path, fixture: Path, frontend_dist: Path, version: str) -> dict:
@@ -253,6 +262,7 @@ def smoke(
         "BOT_RELEASE_URL": FIXTURE_SOURCE,
         "BOT_SECRET_KEY": secrets.token_urlsafe(48),
         "BOT_ALLOWED_HOSTS": "",
+        "BOT_SMOKE_JOB_TIMEOUT_MS": str(JOB_TIMEOUT_SECONDS * 1000),
         "BOT_SMOKE_RECORD": RECORD,
         "BOT_SMOKE_CANDIDATE": matrix.candidate,
         "BOT_SMOKE_CANDIDATE_INDEX_SHA256": "",
@@ -333,6 +343,9 @@ def smoke(
                         "bot": {
                             **({"image": image} if image else {}),
                             "depends_on": {"fixture": {"condition": "service_healthy"}},
+                            # 演练中进程退出立即失败，避免自动重启掩盖启动故障。
+                            "restart": "no",
+                            "healthcheck": {"start_period": f"{START_PERIOD_SECONDS}s", "timeout": "10s"},
                         },
                     }
                 }
@@ -341,7 +354,7 @@ def smoke(
         compose = [*command, "-f", str(override)]
         try:
             build = ["--no-build", "--pull", "never"] if image else ["--build"]
-            run([*compose, "up", "-d", *build, "--wait", "--wait-timeout", "300", "bot"])
+            run([*compose, "up", "-d", *build, "--wait", "--wait-timeout", str(START_PERIOD_SECONDS + 60), "bot"])
             wait_for_version(base, matrix.baseline)
             print(f"本地 Fuwu 制品 v{matrix.baseline} 已启动。", flush=True)
             manage = [*compose, "exec", "-T"]
@@ -364,6 +377,13 @@ def smoke(
                 ],
             )
             shell = [*manage, "bot", "python", "-m", "bot_deploy", "manage", "shell", "-v0", "-c"]
+            if matrix.baseline_compatible:
+                # 从旧版升级前停用演练库的外部业务。仅运行本地申请审批和合成回执验证。
+                run([*shell, textwrap.dedent("""\
+                    from botcore.models import ModuleSwitch
+                    for key in ("telegram", "accounts", "tron", "bark", "private_notices", "price_888", "usdt_price"):
+                        ModuleSwitch.objects.update_or_create(key=key, defaults={"enabled": False})
+                """)])
             receipt_ids = run(
                 [*shell, textwrap.dedent(f"""\
                     from botcore.commerce.models import ShopAccount
@@ -416,7 +436,11 @@ def smoke(
                 str(Path(__file__).with_name("docker_smoke_browser.mjs")),
                 base,
             ]
-            run([*browser, matrix.baseline, matrix.candidate, "upgrade"], timeout=240)
+
+            def run_browser(original: str, target: str, scenario: str) -> None:
+                run([*browser, original, target, scenario], timeout=browser_timeout(scenario))
+
+            run_browser(matrix.baseline, matrix.candidate, "upgrade")
             run([*shell, textwrap.dedent("""\
                 from datetime import timedelta
 
@@ -487,16 +511,19 @@ def smoke(
                 new = TelegramBotUser.objects.create(bot=old.bot, user=user)
                 assert not new.private_seen
             """)])
-            # 同迁移图可以回退，缺少已应用迁移的旧版仍须拒绝。
+            # 基线与候选同迁移图时，先验证正式旧版回退与再次升级，再验证合成版本。
+            if matrix.baseline_compatible:
+                run_browser(matrix.candidate, matrix.baseline, "rollback-retry")
             releases.insert(0, compatible)
             publish_index(fixture, releases)
-            run([*browser, matrix.candidate, matrix.compatible, "switch"], timeout=240)
-            for target in (matrix.baseline, *matrix.incompatible):
-                run([*browser, matrix.candidate, target, "incompatible"], timeout=240)
+            run_browser(matrix.candidate, matrix.compatible, "switch")
+            rejected = matrix.incompatible if matrix.baseline_compatible else (matrix.baseline, *matrix.incompatible)
+            for target in rejected:
+                run_browser(matrix.candidate, target, "incompatible")
             publish_index(fixture, [corrupt, *releases])
-            run([*browser, matrix.candidate, matrix.corrupt, "corrupt"], timeout=240)
+            run_browser(matrix.candidate, matrix.corrupt, "corrupt")
             publish_index(fixture, [broken, *releases])
-            run([*browser, matrix.candidate, matrix.broken, "migration"], timeout=240)
+            run_browser(matrix.candidate, matrix.broken, "migration")
             run([*shell, textwrap.dedent(f"""\
                 from decimal import Decimal
 

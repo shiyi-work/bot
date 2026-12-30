@@ -21,6 +21,7 @@ from botcore.commerce.recharge_notifications import enqueue_recharge_notificatio
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest, confirm_recharge
 from botcore.commerce.services import ShopOwner, format_sun
 from botcore.models import OperationLog, TelegramBot, TelegramUser, TronTransferEvent
+from botcore.tests.recharge_worker import simulate_recharge_worker
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.confirmed_receipts import ConfirmedReceipt
 
@@ -47,7 +48,7 @@ class RechargeApiTests(TestCase):
         cls.collection = reverse("shop-recharge-list")
 
     def setUp(self):
-        self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
+        self.enterContext(simulate_recharge_worker())
         self.client = APIClient(HTTP_HOST="127.0.0.1")
         self.client.force_login(self.admin)
 

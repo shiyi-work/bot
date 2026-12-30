@@ -12,7 +12,7 @@ import {
 } from '#/api/commerce-recharges';
 import { useAuthStore } from '#/store';
 
-import NetworkReadiness from '../components/network-readiness.vue';
+import TaskReadiness from '../components/task-readiness.vue';
 
 const props = defineProps<{
   bot: RechargeBot;
@@ -181,7 +181,7 @@ onBeforeUnmount(() => lifetime.abort());
         {{ bot.name }} · #{{ bot.id }} · Telegram ID
         {{ current.telegram_bot_id }}
       </p>
-      <NetworkReadiness v-if="inEditor" class="mb-3" service="recharge" />
+      <TaskReadiness v-if="inEditor" class="mb-3" service="recharge" />
       <template v-if="confirming">
         <Alert
           show-icon

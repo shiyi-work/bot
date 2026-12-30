@@ -14,7 +14,7 @@ from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.crypto import encrypt_text
 from botcore.management.commands import deliver_tron_notifications
 from botcore.models import (
-    NetworkHeartbeat, NetworkSwitch, TelegramBot, TelegramBotGroup, TelegramGroup, TelegramUser, TronAddress, TronFreezeBroadcast,
+    NetworkHeartbeat, ModuleSwitch, TelegramBot, TelegramBotGroup, TelegramGroup, TelegramUser, TronAddress, TronFreezeBroadcast,
     TronFreezeSettings, TronSubscription,
 )
 from botcore.network_health import TTL, generation
@@ -247,7 +247,7 @@ class FreezeBroadcastTests(TestCase):
 
 class FreezeGroupCommandTests(TransactionTestCase):
     def test_queue_health_requires_both_current_lanes_and_refreshes_after_recovery(self):
-        switch = NetworkSwitch.objects.create(key="telegram", enabled=True)
+        switch = ModuleSwitch.objects.create(key="telegram", enabled=True)
         command = deliver_tron_notifications.Command(stdout=StringIO(), stderr=StringIO())
         command.health = deliver_tron_notifications._DeliveryHealth()
         command.output_lock = threading.Lock()
@@ -278,10 +278,10 @@ class FreezeGroupCommandTests(TransactionTestCase):
         self.assertEqual(tick(False), ("running", ""))
 
         delivery.reset_mock()
-        NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
-        self.assertEqual(tick(True), ("waiting", "network_disabled"))
+        ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+        self.assertEqual(tick(True), ("waiting", "module_disabled"))
         delivery.deliver_batch.assert_not_called()
-        NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
+        ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
         self.assertEqual(tick(False), ("waiting", "starting"))
         self.assertEqual(tick(True), ("running", ""))
 

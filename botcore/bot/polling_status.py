@@ -5,11 +5,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 
-from django.db import DatabaseError, connection, transaction
+from django.db import Error as DjangoDatabaseError, connection, transaction
 from django.utils import timezone
 
 from botcore.models import NetworkHeartbeat, TelegramBot
-from botcore.modules import module_enabled
 from botcore.network import network_enabled_strict
 from botcore.network_health import BOT_POLL_PREFIX, TTL, WRITE_INTERVAL, generation
 
@@ -75,7 +74,7 @@ def report_polling(observations: Iterable[tuple[TelegramBot, str, str]], worker_
                     unique_fields=["key"] if connection.features.supports_update_conflicts_with_target else None,
                 )
         return True
-    except DatabaseError:
+    except DjangoDatabaseError:
         # 下一轮重采，旧观测最多保留一个 TTL，禁止以统计失败触发网络重试。
         return False
 
@@ -127,13 +126,10 @@ def polling_statuses(bots: list[TelegramBot], *, configured: dict[int, bool]) ->
         return {}
     try:
         rows = NetworkHeartbeat.objects.in_bulk([polling_key(bot.pk) for bot in bots])
-        blocked = None
-        if not module_enabled("telegram"):
-            blocked = "module_disabled"
-        elif not network_enabled_strict("telegram"):
-            blocked = "network_disabled"
+        # 直接复核当前轮询模块，不使用菜单快照，也不再判断第二层联网许可。
+        blocked = None if network_enabled_strict("telegram") else "module_disabled"
         revision = generation("run_bot") if not blocked else None
-    except DatabaseError:
+    except DjangoDatabaseError:
         return {bot.pk: _UNKNOWN for bot in bots}
     now = timezone.now()
     return {

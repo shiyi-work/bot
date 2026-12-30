@@ -8,11 +8,11 @@ import { Alert, Button, Card, Modal, Select, Table, Tag } from 'ant-design-vue';
 
 import { getTronAddressesApi } from '#/api/tron';
 
-import NetworkSettingsLink from '../components/network-settings-link.vue';
 import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 
 const props = defineProps<{
+  canInspectRuntime: boolean;
   dirty: boolean;
   disabled: boolean;
   settings: FreezeSettings;
@@ -98,9 +98,7 @@ onBeforeUnmount(addresses.reset);
   <Card title="冻结提醒群播">
     <template #extra>
       <Tag :color="settings.broadcast_available ? 'success' : 'warning'">
-        {{
-          settings.broadcast_available ? '机器人网络已开启' : '待开启机器人网络'
-        }}
+        {{ settings.broadcast_available ? '轮询模块已启用' : '轮询模块不可用' }}
       </Tag>
     </template>
     <p class="hint">
@@ -108,8 +106,9 @@ onBeforeUnmount(addresses.reset);
       余额，私聊备注不会公开。绑定前请确认机器人令牌可用且与当前机器人身份一致。
     </p>
     <p v-if="!settings.broadcast_available" class="hint">
-      请在 <NetworkSettingsLink /> 开启 Telegram Bot API 并确认 TRON
-      通知投递进程已运行。
+      {{
+        canInspectRuntime ? '请在模块管理中' : '请联系管理员'
+      }}核对机器人轮询与投递，并确认 TRON 通知投递进程已运行。
     </p>
     <p v-if="groupOptions.length === 0" class="hint">
       暂无可选群组，请确认机器人已启用且收到过目标群的消息。
@@ -213,8 +212,8 @@ onBeforeUnmount(addresses.reset);
 
 .broadcast-form {
   display: grid;
-  gap: 0.75rem;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 0.75rem;
   margin-block: 1rem 1.25rem;
 }
 

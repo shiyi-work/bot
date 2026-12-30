@@ -356,7 +356,8 @@ class TelegramAccountServiceTests(TestCase):
         self.assertFalse(telegram_client.call_args.kwargs["receive_updates"])
         self.assertEqual(telegram_client.call_args.kwargs["flood_sleep_threshold"], 0)
 
-    def test_network_is_disabled_by_default_before_client_creation(self):
+    def test_paused_accounts_module_blocks_client_creation(self):
+        ModuleSwitch.objects.create(pk="accounts", enabled=False)
         with patch.dict(os.environ, {"ENABLE_TELEGRAM_ACCOUNT_NETWORK": ""}, clear=False), patch(
             "botcore.services.telegram_accounts.create_telegram_client"
         ) as factory, self.assertRaises(TelegramAccountError) as caught:
@@ -603,10 +604,6 @@ class TelegramAccountNetworkTests(TestCase):
             telegram_account_service_module, "create_telegram_client", return_value=FakeTelegramClient(),
         ))
 
-    def set_network(self, enabled, version, expected=200):
-        response = self.client.patch(self.network_url, {"enabled": enabled, "version": version}, format="json")
-        self.assertEqual(response.status_code, expected)
-
     def assert_runtime(self, *, enabled, configured, version):
         response = self.client.get(self.status_url)
         self.assertEqual(response.status_code, 200)
@@ -618,52 +615,30 @@ class TelegramAccountNetworkTests(TestCase):
             "network_version": version,
         })
 
-    @override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=False, DEBUG=True)
-    def test_direct_local_access_cannot_grant_manual_network_through_either_route(self):
-        self.client.logout()
-        self.assertFalse(self.client.get("/api/network-controls/").json()["can_manage"])
+    def test_retired_account_network_paths_are_unavailable_even_to_superusers(self):
         for path in (self.network_url, "/api/network-controls/telegram_account_network/"):
-            response = self.client.patch(path, {"enabled": True, "version": 0}, format="json")
-            self.assertIn(response.status_code, (401, 403))
+            response = self.client.patch(path, {"enabled": False, "version": 0}, format="json")
+            self.assertEqual(response.status_code, 404)
         self.assertFalse(ModuleSwitch.objects.exists())
-        self.factory.assert_not_called()
-
-    def test_manual_network_rechecks_current_operator_after_initial_permission_check(self):
-        from botcore.network_control import change_network
-
-        def revoke_then_write(*args, **kwargs):
-            get_user_model().objects.filter(pk=self.admin.pk).update(is_staff=False)
-            return change_network(*args, **kwargs)
-
-        for view, path in (("modules", self.network_url), ("network_controls", "/api/network-controls/telegram_account_network/")):
-            get_user_model().objects.filter(pk=self.admin.pk).update(is_staff=True)
-            with patch(f"botcore.api.{view}.change_network", side_effect=revoke_then_write) as write:
-                response = self.client.patch(path, {"enabled": True, "version": 0}, format="json")
-            write.assert_called_once()
-            self.assertEqual(response.status_code, 403)
-            self.assertFalse(ModuleSwitch.objects.exists())
         self.factory.assert_not_called()
 
     def test_status_uses_runtime_credentials_without_writes_or_telegram_calls(self):
-        self.assert_runtime(enabled=False, configured=False, version=0)
+        self.assert_runtime(enabled=True, configured=False, version=0)
         self.assertFalse(ModuleSwitch.objects.exists())
         self.assertFalse(BotSettings.objects.exists())
-        self.set_network(True, 0)
-        self.assert_runtime(enabled=True, configured=False, version=1)
+        ModuleSwitch.objects.create(pk="telegram_account_network", enabled=False, version=1)
+        self.assert_runtime(enabled=True, configured=False, version=0)
         with patch.dict(os.environ, TELEGRAM_API_ID="123456", TELEGRAM_API_HASH="fake-api-hash"):
-            self.assert_runtime(enabled=True, configured=True, version=1)
+            self.assert_runtime(enabled=True, configured=True, version=0)
             self.assertFalse(BotSettings.objects.exists())
             BotSettings.objects.create(telegram_api_id="invalid")
-            self.assert_runtime(enabled=True, configured=False, version=1)
+            self.assert_runtime(enabled=True, configured=False, version=0)
         self.factory.assert_not_called()
         self.assertFalse(TelegramLoginAccount.objects.exists())
 
-    def test_switch_enables_manual_login_without_enabling_background_clients(self):
+    def test_manual_login_and_session_check_are_available_without_starting_listeners(self):
         BotSettings.objects.create(telegram_api_id="123456", telegram_api_hash="fake-api-hash")
-        self.assert_runtime(enabled=False, configured=True, version=0)
-        self.set_network(True, 0)
-        self.set_network(False, 0, expected=409)
-        self.assert_runtime(enabled=True, configured=True, version=1)
+        self.assert_runtime(enabled=True, configured=True, version=0)
         self.factory.assert_not_called()
         self.factory.return_value.code_error = errors.SessionPasswordNeededError(None)
         start = self.client.post("/api/telegram-accounts/login/start/", {"phone": "+12025550100"}, format="json")
@@ -682,80 +657,48 @@ class TelegramAccountNetworkTests(TestCase):
         self.assertEqual(checked.json()["status"], "logged_in")
         self.assertEqual(self.factory.call_count, 4)
         account = TelegramLoginAccount.objects.get(pk=pk)
-        with self.assertRaises(TelegramAccountError) as caught:
-            telegram_account_service_module.prepare_listener_client(account)
-        self.assertEqual(caught.exception.code, "network_disabled")
-        self.assertEqual(self.factory.call_count, 4)
+        self.assertIs(telegram_account_service_module.prepare_listener_client(account), self.factory.return_value)
+        self.assertEqual(self.factory.call_count, 5)
 
-    def test_in_flight_login_finishes_but_continuation_rechecks_switch(self):
+    def test_in_flight_login_finishes_but_continuation_rechecks_business_module(self):
         BotSettings.objects.create(telegram_api_id="123456", telegram_api_hash="fake-api-hash")
-        self.set_network(True, 0)
 
         def disable_after_preflight():
             validate_runtime_configuration()
-            self.set_network(False, 1)
+            ModuleSwitch.objects.create(key="accounts", enabled=False)
 
         with patch.object(telegram_account_service_module, "validate_runtime_configuration", disable_after_preflight):
             start = self.client.post("/api/telegram-accounts/login/start/", {"phone": "+12025550100"}, format="json")
         self.assertEqual(start.status_code, 200)
-        self.assert_runtime(enabled=False, configured=True, version=2)
         data = {"account_id": start.json()["account_id"], "code": "00000"}
-        self.assertEqual(self.client.post("/api/telegram-accounts/login/code/", data, format="json").status_code, 503)
+        self.assertEqual(self.client.post("/api/telegram-accounts/login/code/", data, format="json").status_code, 403)
         self.factory.assert_called_once()
-        self.set_network(True, 2)
+        ModuleSwitch.objects.filter(key="accounts").update(enabled=True, version=2)
         resumed = self.client.post("/api/telegram-accounts/login/code/", data, format="json")
         self.assertEqual(resumed.json()["next_step"], "complete")
 
-    def test_background_network_changes_take_effect_without_changing_manual_login(self):
+    def test_old_denials_are_ignored_and_parent_pause_does_not_destroy_a_session(self):
         BotSettings.objects.create(telegram_api_id="123456", telegram_api_hash="fake-api-hash")
         account = TelegramLoginAccount.objects.create(
             phone="+12025550100", telegram_id=10001, status=TelegramLoginAccount.Status.LOGGED_IN,
             session_string="fake-session-string",
         )
-        self.set_network(False, 0)
-        setting = NetworkSwitch.objects.create(key="telegram_account", enabled=True, version=1)
-        self.assert_runtime(enabled=False, configured=True, version=1)
+        ModuleSwitch.objects.create(key="telegram_account_network", enabled=False)
+        NetworkSwitch.objects.create(key="telegram_account", enabled=False, version=2)
+        self.assert_runtime(enabled=True, configured=True, version=0)
         self.assertIs(telegram_account_service_module.prepare_listener_client(account), self.factory.return_value)
         self.factory.reset_mock()
+        before = TelegramLoginAccount.objects.values().get(pk=account.pk)
         ModuleSwitch.objects.create(key="accounts", enabled=False)
         with self.assertRaises(TelegramAccountError) as blocked:
             telegram_account_service_module.prepare_listener_client(account)
         self.assertEqual(blocked.exception.code, "network_disabled")
-        ModuleSwitch.objects.filter(key="accounts").update(enabled=True)
-        NetworkSwitch.objects.filter(pk=setting.pk).update(enabled=False, version=2)
-        with patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="1"), self.assertRaises(TelegramAccountError) as off:
-            telegram_account_service_module.prepare_listener_client(account)
-        self.assertEqual(off.exception.code, "network_disabled")
-        self.factory.assert_not_called()
-
-    @patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="1")
-    def test_saved_off_overrides_legacy_login_and_preserves_sessions_and_listener(self):
-        BotSettings.objects.create(telegram_api_id="123456", telegram_api_hash="fake-api-hash")
-        self.assert_runtime(enabled=True, configured=True, version=0)
-        self.set_network(False, 0)
-        self.assert_runtime(enabled=False, configured=True, version=1)
-        status = TelegramLoginAccount.Status
-        account = TelegramLoginAccount.objects.create(
-            phone="+12025550100", telegram_id=10001, status=status.LOGGED_IN,
-            session_string="fake-session-string", phone_code_hash="fake-phone-code-hash", last_error="先前错误",
-        )
-        for state, path, payload in (
-            (status.LOGGED_IN, "login/start", {"phone": account.phone}),
-            (status.CODE_SENT, "login/code", {"account_id": account.pk, "code": "00000"}),
-            (status.PASSWORD_REQUIRED, "login/password", {"account_id": account.pk, "password": "fake-password"}),
-            (status.LOGGED_IN, f"{account.pk}/check", {}),
-        ):
+        for path in ("login/start", "login/code", "login/password", f"{account.pk}/check"):
             with self.subTest(path=path):
-                account.status = state
-                account.save(update_fields=["status"])
-                before = TelegramLoginAccount.objects.values().get(pk=account.pk)
-                response = self.client.post(f"/api/telegram-accounts/{path}/", payload, format="json")
-                self.assertEqual(response.status_code, 503)
+                response = self.client.post(f"/api/telegram-accounts/{path}/", {}, format="json")
+                self.assertEqual(response.status_code, 403)
                 self.assertEqual(TelegramLoginAccount.objects.values().get(pk=account.pk), before)
         self.factory.assert_not_called()
-        self.assertIs(telegram_account_service_module.prepare_listener_client(account), self.factory.return_value)
-        self.assertEqual(self.client.get("/api/telegram-accounts/").json()["count"], 1)
-        self.assertEqual(self.client.delete(f"/api/telegram-accounts/{account.pk}/").status_code, 204)
 
     def test_account_permissions_do_not_grant_module_writes(self):
         self.client.logout()
@@ -764,18 +707,16 @@ class TelegramAccountNetworkTests(TestCase):
         self.assertEqual(self.client.get(self.status_url).status_code, 403)
         self.client.force_login(get_user_model().objects.create_user("nonstaff-admin", is_superuser=True))
         self.assertEqual(self.client.get(self.status_url).status_code, 200)
-        self.set_network(True, 0, expected=403)
+        response = self.client.patch("/api/modules/accounts/", {"enabled": False, "version": 0}, format="json")
+        self.assertEqual(response.status_code, 403)
         self.assertFalse(ModuleSwitch.objects.exists())
 
-    def test_parent_suspends_access_without_resetting_network_switch(self):
-        self.set_network(True, 0)
+    def test_parent_suspends_access_without_a_second_permission(self):
         response = self.client.patch("/api/modules/accounts/", {"enabled": False, "version": 0}, format="json")
-        child = next(item for item in response.json()["modules"] if item["key"] == "telegram_account_network")
-        self.assertTrue(child["enabled"])
-        self.assertFalse(child["effective"])
+        self.assertNotIn("telegram_account_network", {m["key"] for m in response.json()["modules"]})
         self.assertEqual(self.client.get(self.status_url).status_code, 403)
         self.client.patch("/api/modules/accounts/", {"enabled": True, "version": 1}, format="json")
-        self.assert_runtime(enabled=True, configured=False, version=1)
+        self.assert_runtime(enabled=True, configured=False, version=2)
 
 
 @override_settings(SECRET_KEY="fake-test-secret", CONFIG_ENCRYPTION_KEY="fake-config-key")
@@ -982,7 +923,7 @@ class TelegramAccountApiTests(TestCase):
         }
         with patch.dict(
             os.environ,
-            {"ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0"},
+            {"TELEGRAM_API_ID": "", "TELEGRAM_API_HASH": ""},
             clear=False,
         ), patch(
             "botcore.services.telegram_accounts.validate_runtime_configuration",

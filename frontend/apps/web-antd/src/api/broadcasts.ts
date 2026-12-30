@@ -53,8 +53,10 @@ export function createBroadcastApi(
 export function getBroadcastsApi(
   params: Pick<PaginatedQuery, 'page' | 'page_size'> & { bot: number },
   signal?: AbortSignal,
+  pendingOnly = false,
 ) {
-  return requestBotApi<DrfPaginatedResponse<Broadcast>>(path, {
+  const url = pendingOnly ? `${path}pending/` : path;
+  return requestBotApi<DrfPaginatedResponse<Broadcast>>(url, {
     params,
     signal,
   });

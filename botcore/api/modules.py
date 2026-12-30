@@ -8,29 +8,27 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from botcore.api.configuration_json import SwitchParser
-from botcore.api.operator_access import can_manage_network
 from botcore.db_retry import retry_sqlite_write
 from botcore.modules import (
-    ACCOUNT_LOGIN_MODULE, MODULES, ModuleNotSwitchable, module_states, set_module, set_module_for_operator,
+    MODULES, ModuleNotSwitchable, module_states, set_module, set_module_for_operator,
 )
-from botcore.network_control import NetworkConflict, change_network
+
+
+class ModuleConflict(Exception):
+    pass
 
 
 @retry_sqlite_write
 @transaction.atomic
 def _save_and_snapshot(key, user, data):
     """锁竞争后整笔重试，重新校验员工权限和版本，回执只反映本次事务。"""
-    if key == ACCOUNT_LOGIN_MODULE:
-        # 兼容账号页旧地址，网络权限、版本及审计共用同一写入路径。
-        change_network(key, operator_id=user.pk, **data)
-        saved = True
-    elif user.is_authenticated:
+    if user.is_authenticated:
         saved = set_module_for_operator(key, operator_id=user.pk, **data)
     else:
         # 已通过本机直连开发权限与 CSRF 校验，无正式账号可关联。
         saved = set_module(key, **data)
     if not saved:
-        raise NetworkConflict
+        raise ModuleConflict
     return module_states()
 
 
@@ -53,8 +51,6 @@ class ModuleDetail(APIView):
     def patch(self, request, key):
         if key not in MODULES:
             raise NotFound("模块不存在。")
-        if key == ACCOUNT_LOGIN_MODULE and not can_manage_network(request._request):
-            self.permission_denied(request, message="网络设置需要具名员工超级管理员。")
         data = request.data
         if (
             not isinstance(data, dict) or set(data) != {"enabled", "version"}
@@ -64,7 +60,7 @@ class ModuleDetail(APIView):
             raise ValidationError({"detail": "请提供模块开关和当前版本。"})
         try:
             result = _save_and_snapshot(key, request.user, data)
-        except NetworkConflict:
+        except ModuleConflict:
             return Response({"detail": "开关已被修改，请刷新后重试。", "code": "module_conflict"}, status=409)
         except ModuleNotSwitchable:
             return Response(

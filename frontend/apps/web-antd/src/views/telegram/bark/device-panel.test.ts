@@ -373,7 +373,7 @@ it('网络关闭后保留绑定和授权，清除编辑草稿，重新开启后�
   });
   await click('刷新状态');
   await vi.waitFor(() =>
-    expect(host.textContent).toContain('个人 Bark 推送开关已关闭'),
+    expect(host.textContent).toContain('个人投递暂不可用'),
   );
   expect(editor()).toBeNull();
   expect(button('修改设备密钥')).toBeUndefined();
@@ -398,7 +398,7 @@ it('停网时设备只读，网络恢复后重新读取服务端权限', async (
   api.getBarkDeviceApi.mockResolvedValueOnce({ ...state, can_edit: false });
   await selectUser();
   expect(button('修改设备密钥')).toBeUndefined();
-  expect(host.textContent).toContain('Bark 网络已关闭');
+  expect(host.textContent).toContain('Bark 服务暂不可用');
   expect(host.textContent).not.toContain('仅登录的员工超级管理员');
   await click('刷新状态');
   await vi.waitFor(() => expect(button('修改设备密钥')).toBeTruthy());
@@ -420,9 +420,7 @@ it('运行状态读取失败后丢弃草稿，恢复时复核权限，持续开�
   expect(editor()?.value).toBe('');
   expect(api.getBarkDeviceApi).toHaveBeenCalledTimes(2);
   await click('刷新状态');
-  await vi.waitFor(() =>
-    expect(host.textContent).toContain('个人 Bark 推送开关已开启'),
-  );
+  await vi.waitFor(() => expect(host.textContent).toContain('个人投递运行中'));
   expect(api.getBarkDeviceApi).toHaveBeenCalledTimes(2);
   expect(api.updateBarkDeviceApi).not.toHaveBeenCalled();
 });
@@ -452,13 +450,13 @@ it.each(['已载入', '读取中', '保存中'])(
     });
     await click('刷新状态');
     await vi.waitFor(() =>
-      expect(host.textContent).toContain('个人 Bark 推送开关已关闭'),
+      expect(host.textContent).toContain('个人投递暂不可用'),
     );
     expect(editor()).toBeNull();
     api.getBarkDeviceApi.mockResolvedValue({ ...nextState, can_edit: false });
     await click('刷新状态');
     await vi.waitFor(() =>
-      expect(host.textContent).toContain('个人 Bark 推送开关已开启'),
+      expect(host.textContent).toContain('个人投递运行中'),
     );
     expect(button('修改设备密钥')).toBeUndefined();
     finish?.();

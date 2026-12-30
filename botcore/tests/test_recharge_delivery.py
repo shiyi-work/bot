@@ -3,7 +3,7 @@ from io import StringIO
 from unittest.mock import patch
 from uuid import uuid4
 
-from django.core.management import CommandError, call_command
+from django.core.management import call_command
 from django.db import connection, transaction
 from django.test import TestCase
 from django.utils import timezone
@@ -14,6 +14,7 @@ from botcore.commerce.recharge_notifications import ShopRechargeNotification, en
 from botcore.commerce.recharges import ShopRechargeRequest
 from botcore.crypto import encrypt_text
 from botcore.models import ShopAccount, TelegramBot, TelegramUser
+from botcore.modules import set_module
 
 
 Status = ShopRechargeNotification.Status
@@ -205,16 +206,24 @@ class RechargeDeliveryTests(TestCase):
         self.transport.send_message_with_id.assert_called_once()
         self.assertEqual(self.transport.send_message_with_id.call_args.args[0], self.account.user.telegram_id)
 
-    def test_command_requires_telegram_only_and_reports_no_private_fields(self):
-        enqueue_recharge_notification(self.order, balance_sun=7_000_010)
-        with patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "0"}), self.assertRaises(CommandError):
-            call_command("process_private_messages", "--once", stdout=StringIO())
+    def test_command_preserves_pending_notice_during_telegram_pause_and_sanitizes_report(self):
+        notice = enqueue_recharge_notification(self.order, balance_sun=7_000_010)
+        self.assertTrue(set_module("telegram", enabled=False, version=0))
+        errors = StringIO()
+        call_command("process_private_messages", "--once", stdout=StringIO(), stderr=errors)
+        self.assertIn("模块管理", errors.getvalue())
         self.factory.assert_not_called()
+        notice.refresh_from_db()
+        self.assertEqual((notice.status, notice.attempts, notice.lease_id), (Status.PENDING, 0, None))
+
+        self.assertTrue(set_module("telegram", enabled=True, version=1))
         output = StringIO()
-        with patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "1", "ENABLE_TRON_NETWORK": "0"}):
+        with patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="0", ENABLE_TRON_NETWORK="0"):
             call_command("process_private_messages", "--once", stdout=output)
         self.assertIn("队列=充值到账", output.getvalue())
         self.assertIn("已发送=1", output.getvalue())
         for private in (self.order.order_number, self.order.tx_id, str(self.account.user.telegram_id), "synthetic"):
             self.assertNotIn(private, output.getvalue())
         self.transport.send_message_with_id.assert_called_once()
+        notice.refresh_from_db()
+        self.assertEqual((notice.status, notice.attempts, notice.lease_id), (Status.SENT, 1, None))

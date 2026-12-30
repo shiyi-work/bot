@@ -1035,7 +1035,7 @@ class ModuleSwitch(models.Model):
 
 
 class NetworkSwitch(models.Model):
-    """网络许可。版本零仅用作并发锁，读操作继续继承原部署的默认值。"""
+    """仅保留升级前的历史行供回退。运行时不再读取或写入。"""
 
     key = models.CharField(max_length=40, primary_key=True)
     enabled = models.BooleanField()

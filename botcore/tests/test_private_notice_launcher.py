@@ -16,7 +16,8 @@ class PrivateNoticeLauncherTests(unittest.TestCase):
         self.script.parent.mkdir()
         shutil.copyfile(project / "scripts/start-dev.sh", self.script)
         (root / "botcore").symlink_to(project / "botcore", target_is_directory=True)
-        (root / "frontend").mkdir()
+        (root / "frontend/apps/web-antd").mkdir(parents=True)
+        (root / "frontend/node_modules/.bin").mkdir(parents=True)
         (root / "pyproject.toml").write_text('version = "0.0.0"\n')
         tools = root / ".venv/bin"
         tools.mkdir(parents=True)
@@ -26,16 +27,16 @@ class PrivateNoticeLauncherTests(unittest.TestCase):
             "ENABLE_TELEGRAM_NETWORK": "0", "ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0",
             "ENABLE_TRON_NETWORK": "0", "PYTHON_DOTENV_DISABLED": "1", "STOPPED": str(self.stopped),
         }
-        for command, body in {
-            "lsof": "exit 1",
-            "pnpm": """
+        for path, body in {
+            tools / "lsof": "exit 1",
+            root / "frontend/node_modules/.bin/vite": """
 for i in {1..50}; do
   if [[ -f "$STOPPED.ready" ]]; then exit 7; fi
   sleep 0.1
 done
 exit 8
 """,
-            "python": """
+            tools / "python": """
 case "$3" in
   runserver)
     echo "web notice=${ENABLE_PRIVATE_NOTICE_NETWORK:-0}"
@@ -51,7 +52,6 @@ case "$3" in
 esac
 """,
         }.items():
-            path = tools / command
             path.write_text(f"#!/bin/bash\n{body}\n")
             path.chmod(0o755)
 

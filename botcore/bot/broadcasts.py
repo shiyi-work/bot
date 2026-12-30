@@ -13,7 +13,7 @@ from django.utils import timezone
 from botcore import network_health
 from botcore.bot.transport import is_valid_update_id, telegram_bot_id_from_token
 from botcore.models import BroadcastDelivery, TelegramBot, TelegramBotUser, TelegramBroadcast
-from botcore.modules import module_enabled, module_revision
+from botcore.modules import lock_module_switch, module_enabled, module_revision
 from botcore.network import lock_network
 from botcore.services.managed_writes import managed_write
 from botcore.tron.persistence import reserve_sqlite_write
@@ -30,9 +30,10 @@ class BroadcastConflict(ValueError):
 
 
 def _require_delivery(*, submitting: bool = False) -> None:
-    # 提交与网络开关共用行锁，管理员关闭后不会再漏进未经确认的新批次。
-    if (submitting and not lock_network("telegram")) or not network_health.broadcast_ready():
-        raise BroadcastConflict("Telegram 网络或消息投递服务未就绪，请在运行设置中核对后重新预览。")
+    # 先锁轮询再锁群发，直至收件人快照提交。暂停成功后必须能查到先提交的批次。
+    allowed = not submitting or (lock_network("telegram") and lock_module_switch("broadcasts"))
+    if not allowed or not network_health.broadcast_ready():
+        raise BroadcastConflict("消息投递服务未就绪，请在模块管理中核对后重新预览。")
 
 
 def audience(bot_id: int, identity: int) -> QuerySet[TelegramBotUser]:
@@ -121,8 +122,8 @@ def _lock_operator(operator_id: int) -> None:
     reserve_sqlite_write(TelegramBroadcast.objects.filter(pk__isnull=True), "retry_at")
     if not get_user_model().objects.select_for_update().filter(
         pk=operator_id, is_active=True, is_staff=True, is_superuser=True,
-    ).exists() or not module_enabled("broadcasts"):
-        raise PermissionDenied("当前账号或模块已停用群发操作。")
+    ).exists():
+        raise PermissionDenied("当前账号无权操作群发。")
 
 
 @transaction.atomic
@@ -143,6 +144,8 @@ def _enqueue(
     *, bot: int, text: str, confirmation: str, operator_id: int, user: int | None,
 ) -> tuple[TelegramBroadcast, bool]:
     _lock_operator(operator_id)
+    if not module_enabled("broadcasts"):
+        raise PermissionDenied("群发模块已停用。")
     if user is not None:
         require_private_modules()
     # 即便群发名单恰好只有一人，两种用途的确认凭证也不可互换。
@@ -191,7 +194,7 @@ def _enqueue(
         raise BroadcastConflict("收件人已变化，请重新选择并预览。")
     if not total or digest != preview["audience"]:
         raise BroadcastConflict("接收名单已变化，请重新预览并确认人数。")
-    # 大批名单分段入库时其他管理员仍可操作开关。提交前再核对，变更则整批回滚。
+    # 单发另有独立依赖。名单分段入库后再核对所有版本，变更则整批回滚。
     if module_revision(module) != revision:
         raise BroadcastConflict("发送模块已变更，请重新预览并确认。")
     return job, True

@@ -1,6 +1,5 @@
 """按数据库中的独立开关计算各模块实际可用状态。"""
 
-import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -8,7 +7,7 @@ from dataclasses import dataclass
 from django.contrib.admin.models import ADDITION, CHANGE, LogEntry
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
-from django.db import IntegrityError, transaction
+from django.db import connection, transaction
 
 from botcore.models import ModuleSwitch
 from botcore.tron.persistence import reserve_sqlite_write
@@ -24,24 +23,17 @@ class Module:
     switchable: bool = True
 
 
-ACCOUNT_LOGIN_MODULE = "telegram_account_network"
-
 MODULES = {
     "telegram": Module(
-        "机器人轮询与投递", "Telegram", "关闭后保留机器人编辑和启停设置。重开后还需在运行设置允许 Bot API、启用对应机器人并等待新心跳。",
+        "机器人轮询与投递", "Telegram", "关闭后保留机器人编辑和启停设置。重开后还需启用对应机器人并等待新心跳。",
     ),
     "accounts": Module("Telegram 账号", "Telegram", "关闭个人账号管理及账号网络功能。"),
-    ACCOUNT_LOGIN_MODULE: Module(
-        "Telegram 账号登录与会话检查", "Telegram",
-        "允许从后台手动发送验证码、提交登录步骤和检查会话，不会启动个人账号后台监听。",
-        ("accounts",), default=False,
-    ),
     "buttons": Module(
         "按钮设置", "Telegram", "机器人按钮和键盘设置常驻。按钮实际执行仍按所属可选业务模块判断。",
         switchable=False,
     ),
     "directory": Module(
-        "用户与群组", "Telegram", "用户、群组和公开资料管理常驻。实时采集仍需网络许可和任务就绪。",
+        "用户与群组", "Telegram", "用户、群组和公开资料管理常驻。实时采集仍需轮询任务就绪。",
         switchable=False,
     ),
     "welcome": Module("欢迎消息", "Telegram", "暂停首次欢迎和 /start 欢迎消息。", ("telegram",)),
@@ -77,10 +69,6 @@ MODULES = {
 CORE_MODULES = frozenset(key for key, spec in MODULES.items() if not spec.switchable)
 
 
-def account_network_from_environment() -> bool:
-    return os.environ.get("ENABLE_TELEGRAM_ACCOUNT_NETWORK") == "1"
-
-
 def _configured(rows, key):
     if not MODULES[key].switchable:
         return True
@@ -89,9 +77,6 @@ def _configured(rows, key):
     # 原目录开关曾暂停单发。独立保存前继承原值，避免升级后自动发送积压消息。
     if key == "private_messages" and "directory" in rows:
         return rows["directory"].enabled
-    # 兼容已有部署。管理员首次保存后，手动登录不再继承后台进程的网络设置。
-    if key == ACCOUNT_LOGIN_MODULE:
-        return account_network_from_environment()
     return MODULES[key].default
 
 
@@ -126,6 +111,40 @@ def module_enabled(*keys: str) -> bool:
     if CORE_MODULES.issuperset(keys):
         return True
     return all(key in MODULES for key in keys) and disabled_modules().isdisjoint(keys)
+
+
+def _reserve_mysql_switch(key: str, enabled: bool) -> None:
+    """在当前事务中取得排他锁，已有模块的开关和版本均保持原样。"""
+    # 普通插入发生主键冲突时会先取得共享锁。并发首次写入再升级排他锁可能互相等待。
+    table = connection.ops.quote_name(ModuleSwitch._meta.db_table)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"INSERT INTO {table} (`key`, `enabled`, `version`) VALUES (%s, %s, 0) "
+            "ON DUPLICATE KEY UPDATE `version` = `version`",
+            (key, enabled),
+        )
+
+
+def lock_module_switch(key: str) -> bool:
+    """在业务事务内锁定一个独立开关，返回其当前配置。上级开关由调用方先锁定。"""
+    if not connection.in_atomic_block or key not in MODULES or not MODULES[key].switchable:
+        raise ValueError("模块锁要求可配置的模块和写事务。")
+    if key == "private_messages":
+        # 首次显式保存前必须继续继承原目录设置，不能用默认锁行覆盖历史意图。
+        raise ValueError("单人私聊开关使用继承设置，不能预建默认行。")
+    rows = ModuleSwitch.objects.filter(pk=key)
+    reserve_sqlite_write(rows, "version")
+    if connection.vendor == "mysql":
+        _reserve_mysql_switch(key, MODULES[key].default)
+        return rows.select_for_update().values_list("enabled", flat=True).get()
+    if connection.features.has_select_for_update:
+        # READ COMMITTED 锁不到缺行。版本 0 与首次保存串行，不代表操作员已保存。
+        row, _ = ModuleSwitch.objects.select_for_update().get_or_create(
+            pk=key, defaults={"enabled": MODULES[key].default, "version": 0},
+        )
+        return row.enabled
+    value = rows.values_list("enabled", flat=True).first()
+    return MODULES[key].default if value is None else value
 
 
 def module_revision(*keys: str) -> tuple[tuple[str, int], ...] | None:
@@ -196,14 +215,16 @@ def set_module(key: str, *, enabled: bool, version: int) -> bool:
         raise KeyError(key)
     if not MODULES[key].switchable:
         raise ModuleNotSwitchable(key)
-    if version:
-        return bool(ModuleSwitch.objects.filter(pk=key, version=version).update(enabled=enabled, version=version + 1))
-    try:
-        with transaction.atomic():
-            ModuleSwitch.objects.create(key=key, enabled=enabled)
-    except IntegrityError:
-        return False
-    return True
+    if version == 0:
+        # 并发业务可能已建立默认锁行。只有版本仍为 0 的首次保存能转为版本 1。
+        if connection.vendor == "mysql":
+            with transaction.atomic():
+                _reserve_mysql_switch(key, enabled)
+                return bool(ModuleSwitch.objects.filter(pk=key, version=0).update(enabled=enabled, version=1))
+        _, created = ModuleSwitch.objects.get_or_create(pk=key, defaults={"enabled": enabled, "version": 1})
+        if created:
+            return True
+    return bool(ModuleSwitch.objects.filter(pk=key, version=version).update(enabled=enabled, version=version + 1))
 
 
 @transaction.atomic
@@ -226,7 +247,7 @@ def set_module_for_operator(key: str, *, enabled: bool, version: int, operator_i
         return False
     current = ModuleSwitch(pk=key, enabled=enabled, version=version + 1)
     LogEntry.objects.log_actions(
-        user_id=operator_id, queryset=[current], action_flag=CHANGE if previous else ADDITION,
+        user_id=operator_id, queryset=[current], action_flag=CHANGE if version else ADDITION,
         change_message=(
             f"模块 {key} 从{'开启' if before else '关闭'}改为{'开启' if enabled else '关闭'}，"
             f"版本 {version} → {current.version}"

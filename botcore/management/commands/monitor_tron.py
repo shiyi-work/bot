@@ -65,12 +65,12 @@ class Command(BaseCommand):
                     "TRON 资源监控暂时无法读写数据库。",
                 )) from None
             enabled = True
-        if not enabled:
-            if not local_launcher:
-                raise CommandError("TRON network is disabled. 请在运行设置中开启 TRON 只读网络。")
+        if not enabled and once:
+            raise CommandError("TRON 模块已关闭。请在模块管理中检查 TRON 地址监控。")
+        if not enabled and local_launcher:
             write_runtime_event(
                 self.stdout, LOG_COMPONENT, "INFO", "tron.monitor_disabled",
-                "TRON 资源监控未启动，请在运行设置中开启 TRON 只读网络。",
+                "TRON 资源监控未启动，请在模块管理中检查 TRON 地址监控。",
             )
             return
 
@@ -121,14 +121,14 @@ class Command(BaseCommand):
                             enabled = network_enabled_strict("tron")
                         except DatabaseError as db_error:
                             raise TronMonitoringPaused(
-                                "TRON 网络许可暂时无法读取。", DATABASE_RETRY_SECONDS, "database_error",
+                                "TRON 模块状态暂时无法读取。", DATABASE_RETRY_SECONDS, "database_error",
                             ) from db_error
                         if enabled:
-                            # 检查后可能已关网再重开，旧配置错误不能让新一轮退出。
+                            # 检查后可能已停用模块再重开，旧配置错误不能让新一轮退出。
                             if generation(MONITOR) != revision:
                                 continue
                             raise
-                        raise TronMonitoringPaused(str(exc), MODULE_RECHECK_SECONDS, "network_disabled") from exc
+                        raise TronMonitoringPaused(str(exc), MODULE_RECHECK_SECONDS, "module_disabled") from exc
                     interval = _interval(settings.tron_poll_interval)
                     if provider is None:
                         write_runtime_event(

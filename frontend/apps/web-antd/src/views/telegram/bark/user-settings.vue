@@ -64,7 +64,7 @@ function errorMessage(reason: unknown, writing: boolean) {
         : '请确认机器人已启用并完成身份同步。';
     }
     case 503: {
-      return 'Bark 服务不可用，请在运行设置中核对 Bark 网络调用。';
+      return 'Bark 服务不可用，请核对模块及投递状态。';
     }
     default: {
       return writing
@@ -251,7 +251,7 @@ onBeforeUnmount(() => {
           }}
         </p>
         <p v-if="runtime?.network_enabled === false">
-          Bark 网络已关闭。当前仅显示设备授权，暂时无法修改密钥。
+          Bark 服务暂不可用。当前仅显示设备授权，暂时无法修改密钥。
         </p>
         <p v-else-if="runtime === null">
           暂时无法确认 Bark 网络状态，请刷新状态后再编辑。

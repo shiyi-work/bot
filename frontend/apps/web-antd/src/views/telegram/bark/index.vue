@@ -14,7 +14,6 @@ import { getTelegramBotsApi } from '#/api/telegram-bots';
 import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
-import NetworkSettingsLink from '../components/network-settings-link.vue';
 import { useLiveStatus } from '../use-live-status';
 import DevicePanel from './device-panel.vue';
 
@@ -151,7 +150,6 @@ onDeactivated(() => {
         <div class="management-toolbar">
           <h2 class="text-base font-semibold">私聊设备设置入口</h2>
           <div class="management-toolbar-actions">
-            <NetworkSettingsLink />
             <Button
               size="small"
               aria-label="刷新 Bark 运行状态"
@@ -165,20 +163,13 @@ onDeactivated(() => {
 
       <div class="management-toolbar-actions mb-4" aria-live="polite">
         <template v-if="runtime">
-          <Tag :color="runtime.network_enabled ? 'blue' : 'default'">
-            {{
-              runtime.network_enabled
-                ? '个人 Bark 推送开关已开启'
-                : '个人 Bark 推送开关已关闭'
-            }}
-          </Tag>
           <template v-if="runtime.network_enabled">
             <Tag :color="runtime.worker_running ? 'success' : 'warning'">
               {{ runtime.worker_running ? '个人投递运行中' : '个人投递未就绪' }}
             </Tag>
             <Tag v-if="!auth.moduleEnabled('accounts')">账号模块已关闭</Tag>
             <Tag v-else-if="!runtime.account_network_enabled">
-              账号后台网络已关闭
+              账号监听暂不可用
             </Tag>
             <Tag
               v-else
@@ -189,6 +180,7 @@ onDeactivated(() => {
               }}
             </Tag>
           </template>
+          <Tag v-else color="warning">个人投递暂不可用</Tag>
         </template>
         <Tag v-else-if="runtime === null" color="warning">
           个人 Bark 推送状态不可用
@@ -206,7 +198,11 @@ onDeactivated(() => {
         class="mt-4"
         type="warning"
         show-icon
-        message="机器人轮询与投递已关闭。若需通过私聊管理设备，请先在模块管理中开启，再核对 Bot API 网络许可和机器人状态。"
+        :message="
+          auth.can('modules.manage')
+            ? '机器人轮询与投递已关闭。若需通过私聊管理设备，请先在模块管理中开启，再核对机器人状态。'
+            : '机器人轮询与投递已关闭。若需通过私聊管理设备，请联系管理员开启机器人轮询与投递并核对机器人状态。'
+        "
       />
       <section v-else class="bark-steps" aria-label="Bark 设置步骤">
         <p>1. 打开 Bot 私聊，发送 <code>/bark</code>，点击「设置设备密钥」。</p>
@@ -287,16 +283,6 @@ onDeactivated(() => {
       <template #title>
         <div class="management-toolbar">
           <h2 class="text-base font-semibold">秘书模式 Bark 投递状态</h2>
-          <Tag
-            v-if="overview"
-            :color="overview.bark_network_enabled ? 'blue' : 'default'"
-          >
-            {{
-              overview.bark_network_enabled
-                ? '秘书模式 Bark 网络已开启'
-                : '秘书模式 Bark 网络已关闭'
-            }}
-          </Tag>
         </div>
       </template>
       <div v-if="barkChannel" class="bark-status-grid">

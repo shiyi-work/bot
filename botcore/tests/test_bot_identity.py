@@ -1,8 +1,10 @@
 from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 
+from django.db import OperationalError
 from django.test import TransactionTestCase
 
+from botcore.bot.identity import save_bot_identity
 from botcore.bot.polling import BotPoller, BotPolling
 from botcore.bot.transport import TelegramBotIdentity
 from botcore.bot.updates import UpdateResult
@@ -54,6 +56,37 @@ class BotIdentitySyncTests(TransactionTestCase):
         self.assertEqual(self.bot.telegram_id, 12345678901)
         self.assertEqual(self.bot.updated_at, saved_at)
         self.assertTrue(self.bot.enabled)
+
+    def test_startup_write_lock_keeps_polling_and_retries_public_identity_when_due(self):
+        clock = Mock(return_value=0)
+        saved_ids = []
+        attempts = []
+
+        def save(bot, token, identity):
+            attempts.append(clock())
+            if len(attempts) == 1:
+                raise OperationalError("database table is locked")
+            return save_bot_identity(bot, token, identity)
+
+        def updates(**_kwargs):
+            self.bot.refresh_from_db()
+            saved_ids.append(self.bot.telegram_id)
+            if len(saved_ids) == 3:
+                return self.finish_poll()
+            clock.return_value = 59 if len(saved_ids) == 1 else 60
+            return []
+
+        self.transport.get_updates.side_effect = updates
+        with (
+            patch("botcore.bot.polling.time.monotonic", new=clock),
+            patch("botcore.bot.polling.save_bot_identity", side_effect=save),
+        ):
+            self.run_poller()
+
+        self.assertEqual(attempts, [0, 60])
+        self.assertEqual(saved_ids, [None, None, self.transport.get_me.return_value.telegram_id])
+        self.assertEqual(self.transport.get_me.call_count, 2)
+        self.transport.send_message.assert_not_called()
 
     def test_first_batch_and_refresh_route_commands_by_live_identity_even_if_save_is_delayed(self):
         self.bot.username = "old_bot"

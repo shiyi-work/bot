@@ -94,7 +94,7 @@ class PrivateNoticeMenuTests(TestCase):
         self.assertIn("私聊总开关已关闭", self.process(self.click("ns:channels")))
         self.assertIn("私聊总开关已关闭", self.process(self.command("/notify")))
         self.assertIn("私聊总开关已关闭", self.select("PushPlus · 未绑定"))
-        with patch.dict(os.environ, ENABLE_PRIVATE_NOTICE_NETWORK="0"):
+        with patch("botcore.private_notices.menu.network_enabled", return_value=False):
             self.select("返回私聊通知")
             self.assertIn("尚未启用", self.select("PushPlus · 未绑定"))
 
@@ -159,7 +159,7 @@ class PrivateNoticeMenuTests(TestCase):
         self.bind()
         self.select("隐私")
         self.select("同意并开启隐私提醒")
-        with patch.dict(os.environ, ENABLE_PRIVATE_NOTICE_NETWORK="0"):
+        with patch("botcore.private_notices.menu.network_enabled", return_value=False):
             self.process(self.command("/notify"))
             self.select("PushPlus · 隐私")
             self.assertNotIn("发送测试通知", self.buttons)

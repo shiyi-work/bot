@@ -23,7 +23,6 @@ from botcore.bot.private_support_delivery import (
 from botcore.bot.recharge_delivery import deliver_recharge_batch
 from botcore.bot.reminder_input import purge_reminder_drafts
 from botcore.modules import module_enabled, module_revision, module_states
-from botcore.network import network_enabled, network_enabled_strict
 from botcore.runtime_logging import (
     RuntimeLogValue,
     RuntimeWarningLimiter,
@@ -48,17 +47,6 @@ def _cleanup() -> dict[str, int]:
     return {"expired_links": cleanup_expired_reply_links(), "expired_tasks": cleanup_expired_support_tasks()}
 
 
-def _require_network() -> None:
-    try:
-        if not network_enabled_strict("telegram"):
-            raise CommandError(format_runtime_event(
-                LOG_COMPONENT, "ERROR", "support.network_disabled",
-                "Telegram 网络访问未启用。请在运行设置中开启 Telegram Bot API。",
-            ))
-    except DatabaseError:
-        raise CommandError("暂时无法读取网络许可，请检查数据库连接并重试。") from None
-
-
 def _delivery(lane: str) -> Callable[..., dict[str, int]]:
     if lane == "reminder":
         return reminder_delivery.deliver_reminder_batch
@@ -76,7 +64,7 @@ def _delivery(lane: str) -> Callable[..., dict[str, int]]:
 
 
 class Command(BaseCommand):
-    help = "处理 Telegram 私聊、群发、查询、商城到账、价格提醒及订阅提醒、核验与管理群通知（默认禁用网络）。"
+    help = "处理 Telegram 私聊、群发、查询、商城到账、价格提醒及订阅提醒、核验与管理群通知。"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -100,7 +88,6 @@ class Command(BaseCommand):
             write_runtime_event(output, LOG_COMPONENT, level, event, message, **fields)
 
     def handle(self, *args, once: bool, verbosity: int, **options) -> None:
-        _require_network()
         stop = threading.Event()
         previous_handlers = {}
         if threading.current_thread() is threading.main_thread():
@@ -120,8 +107,6 @@ class Command(BaseCommand):
             with lock as acquired:
                 if not acquired or stop.is_set():
                     return
-                if local_worker:
-                    _require_network()
                 lanes = _current_lanes()
                 if not lanes:
                     self._event(
@@ -184,11 +169,11 @@ class Command(BaseCommand):
                 try:
                     if lanes is None:
                         close_old_connections()
-                        lanes = _current_lanes() if network_enabled_strict("telegram") else ()
+                        lanes = _current_lanes()
                     if not lanes:
                         self._event(
                             "WARNING", "support.worker_paused",
-                            "私聊任务已暂停，请在运行设置和模块管理核对 Telegram 许可及队列开关。",
+                            "私聊任务已暂停，请在模块管理核对机器人轮询与投递及队列开关。",
                         )
                         break
                     # 停用时工作线程自行结束当前批次。重开须先回收旧线程，不能并发接管。
@@ -316,7 +301,6 @@ class Command(BaseCommand):
         beats = {WORKER: revision} if revision is not None else {}
         if not once and lane in SUBSCRIPTION_LANES:
             beats[lane] = network_health.generation(lane)
-        network_version = network_health.request_generation("telegram")
         module_version = module_revision("telegram", *LANES[lane])
         last_progress = started
         pause_reason = ""
@@ -325,15 +309,11 @@ class Command(BaseCommand):
             nonlocal last_progress, pause_reason
             if stop.is_set():
                 return True
-            current_network = network_health.request_generation("telegram")
-            if current_network is None:
-                pause_reason = "network_disabled"
-                return True
             current_modules = module_revision("telegram", *LANES[lane])
             if current_modules is None:
                 pause_reason = "module_disabled"
                 return True
-            if current_network != network_version or current_modules != module_version:
+            if current_modules != module_version:
                 pause_reason = "starting"
                 return True
             # 多个接收方顺序投递可能超过心跳有效期。仅在实际任务取得进展时续报。
@@ -343,18 +323,14 @@ class Command(BaseCommand):
                 last_progress = monotonic()
             return False
 
-        if not network_enabled("telegram") or network_version is None:
-            pause_reason = "network_disabled"
-        elif module_version is None:
+        if module_version is None:
             pause_reason = "module_disabled"
         delivery_started = not pause_reason and not stop.is_set()
         counts = (delivery or _delivery(lane))(stopping=stopping) if delivery_started else {}
         if beats and not stop.is_set():
-            # 许可在批次内恢复时，仍需下一轮真实执行后才能报告就绪。
+            # 模块在批次内恢复时，仍需下一轮真实执行后才能报告就绪。
             waiting = ""
-            if not network_enabled("telegram"):
-                waiting = "network_disabled"
-            elif not module_enabled("telegram", *LANES[lane]):
+            if not module_enabled("telegram", *LANES[lane]):
                 waiting = "module_disabled"
             elif not delivery_started or pause_reason:
                 waiting = "starting"
@@ -376,8 +352,6 @@ class Command(BaseCommand):
                 "WARNING", "support.batch_paused",
                 "配置已更新，当前队列已暂停。请核对运行设置和模块管理后重试。"
                 if pause_reason == "starting" else
-                "当前队列已暂停。请在运行设置检查 Telegram Bot API 许可。"
-                if pause_reason == "network_disabled" else
                 "当前队列已暂停。请在模块管理检查机器人轮询与投递及该队列的业务模块。",
                 lane=lane, duration_ms=elapsed_ms(started), **counts,
             )

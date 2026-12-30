@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase, TestCase, override_settings
 
-from botcore.models import NetworkHeartbeat, NetworkSwitch
+from botcore.models import NetworkHeartbeat, ModuleSwitch
 from botcore.services import fragment_prices as prices
 
 
@@ -192,7 +192,7 @@ class FragmentPriceTests(SimpleTestCase):
         self.connection.assert_called_once()
 
 
-class FragmentNetworkSwitchTests(TestCase):
+class FragmentModuleAvailabilityTests(TestCase):
     @override_settings(ENABLE_PRICE_888_NETWORK=False)
     def test_backend_overrides_legacy_setting_and_stops_cached_reads(self):
         with (
@@ -200,9 +200,11 @@ class FragmentNetworkSwitchTests(TestCase):
             patch.object(prices, "HTTPSConnection") as client,
         ):
             client.return_value.getresponse.return_value = response(page())
+            switch = ModuleSwitch.objects.create(key="price_888", enabled=False)
             with self.assertRaises(prices.MarketUnavailable):
                 prices.get_market()
-            switch = NetworkSwitch.objects.create(key="price_888", enabled=True)
+            switch.enabled = True
+            switch.save()
             self.assertFalse(prices.get_market()[1])
             switch.enabled = False
             switch.save()
@@ -211,12 +213,12 @@ class FragmentNetworkSwitchTests(TestCase):
             client.assert_called_once()
 
     def test_late_result_after_off_on_is_neither_a_new_heartbeat_nor_a_cache_hit(self):
-        switch = NetworkSwitch.objects.create(key="price_888", enabled=True)
+        switch = ModuleSwitch.objects.create(key="price_888", enabled=True)
 
         def reply():
             if client.call_count == 1:
-                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
-                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
+                ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+                ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
             return response(page())
 
         with (

@@ -1,7 +1,7 @@
 """用假 Telegram 传输验证停用模块后的历史菜单、草稿和付款回执。"""
 
 from itertools import count
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from django.db import connection
 from django.test import TestCase
@@ -14,6 +14,7 @@ from botcore.commerce.models import ShopOrder, ShopProduct, ShopRechargeDraft, S
 from botcore.commerce.recharges import ShopReceivingAddress, ShopRechargeRequest
 from botcore.commerce.services import ShopOwner, credit_balance, shop_summary
 from botcore.models import ModuleSwitch, PrivateSupportTask, TelegramBot, TelegramUser
+from botcore.tests.recharge_worker import simulate_recharge_worker
 from botcore.tron.addresses import hex_to_address
 
 
@@ -109,7 +110,7 @@ class CommerceModuleTests(TestCase):
             self.assertIn("停用", self.send(data)["text"])
 
     def test_wallet_cannot_bypass_disabled_recharges_or_expose_pending_amount_to_support(self):
-        self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
+        self.enterContext(simulate_recharge_worker())
         old = self.home()
         wallet = self.controls(self.send(old["我的钱包"]))
         start = self.controls(self.send(wallet["充值"]))["TRX"]
@@ -134,7 +135,7 @@ class CommerceModuleTests(TestCase):
             switch.delete()
 
     def test_pause_scan_after_send_timeout_suppresses_outstanding_payment_instructions(self):
-        with patch("botcore.network_health.recharge_ready", return_value=True):
+        with simulate_recharge_worker():
             guide = self.send(text="/shop_recharge")
             self.send(self.controls(guide)["TRX"])
             self.transport.send_message.side_effect = TimeoutError

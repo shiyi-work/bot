@@ -75,8 +75,22 @@ class CloneSupervisorTests(TransactionTestCase):
         source = PendingPoll(initial_updates=[], updates=[incoming])
         resumed = PendingPoll()
         clone = PendingPoll(initial_updates=[incoming])
-        source.get_me = Mock(return_value=TelegramBotIdentity(101, "原机器人", "original_bot"))
-        clone.get_me = Mock(return_value=TelegramBotIdentity(202, "副本", "clone_bot"))
+        source_profile = threading.Event()
+        clone_profile = threading.Event()
+
+        def profile_after_heartbeat(ready, identity):
+            # 此用例验证正常热启动。等监督器写完当轮心跳再返回假身份，
+            # 避免共享内存 SQLite 的写锁把首轮资料保存变成定时重试。
+            if not ready.wait(POLL_SYNC_TIMEOUT_SECONDS):
+                raise TimeoutError("监督器没有完成启动心跳。")
+            return identity
+
+        source.get_me = lambda: profile_after_heartbeat(
+            source_profile, TelegramBotIdentity(101, "原机器人", "original_bot"),
+        )
+        clone.get_me = lambda: profile_after_heartbeat(
+            clone_profile, TelegramBotIdentity(202, "副本", "clone_bot"),
+        )
         source.send_message = Mock()
         first_poll = source.get_updates
 
@@ -92,6 +106,7 @@ class CloneSupervisorTests(TransactionTestCase):
         stop = threading.Event()
 
         def steps():
+            source_profile.set()
             self.assertTrue(source.started.wait(POLL_SYNC_TIMEOUT_SECONDS))
             result = self.client.post(f"/api/bots/{self.source.pk}/clone/", {}, format="json")
             self.assertEqual(result.status_code, 201)
@@ -107,6 +122,7 @@ class CloneSupervisorTests(TransactionTestCase):
             self.assertEqual(result.status_code, 200)
             yield
 
+            clone_profile.set()
             self.assertTrue(clone.started.wait(POLL_SYNC_TIMEOUT_SECONDS))
             self.assertTrue(source.thread.is_alive())
             self.assertIsNot(source.thread, clone.thread)
@@ -151,6 +167,8 @@ class CloneSupervisorTests(TransactionTestCase):
                 raise
             finally:
                 if stop.is_set():
+                    source_profile.set()
+                    clone_profile.set()
                     clone.release.set()
                     source.release.set()
                     resumed.release.set()

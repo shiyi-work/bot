@@ -235,7 +235,8 @@ class PrivateBroadcastTests(TestCase):
         job = self.enqueue()
         cancel = reverse("broadcast-cancel", args=[job["request_id"]])
         for module in ("telegram", "broadcasts", "directory", "private_notices", "private_messages"):
-            switch = ModuleSwitch.objects.create(key=module, enabled=False)
+            # MySQL 首笔消息提交可能已经建立版本 0 的轮询模块锁行。
+            switch, _ = ModuleSwitch.objects.update_or_create(key=module, defaults={"enabled": False, "version": 1})
             self.get(self.contacts, self.query, 403)
             self.get(self.history, self.query, 403)
             self.post(self.preview, self.body, 403)
@@ -260,7 +261,7 @@ class PrivateBroadcastTests(TestCase):
     def test_offline_submission_rejected_but_replay_and_history_remain_available(self):
         contact(self.bot, 111)
         payload = self.confirmation()
-        with patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="0"):
+        with patch("botcore.bot.broadcasts.lock_network", return_value=False):
             self.post(self.send, payload, 409)
             self.assertFalse(TelegramBroadcast.objects.exists())
             self.transport.assert_not_called()
@@ -270,7 +271,7 @@ class PrivateBroadcastTests(TestCase):
         self.ready.return_value = True
         job = self.post(self.send, payload, 201)
         self.ready.return_value = False
-        with patch.dict(os.environ, ENABLE_TELEGRAM_NETWORK="0"):
+        with patch("botcore.bot.broadcasts.lock_network", return_value=False):
             self.assertEqual(self.post(self.send, payload), job)
             self.assertEqual(self.get(self.history, self.query)["results"], [job])
             self.assertEqual(self.get(self.contacts, {"bot": self.bot.pk})["count"], 2)

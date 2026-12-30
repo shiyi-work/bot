@@ -73,7 +73,7 @@ class PollingModuleTests(TransactionTestCase):
 
     def test_database_failure_also_quiesces_active_threads(self):
         poller = BotPoller(self.bot, self.token)
-        with patch("botcore.bot.polling.module_enabled", side_effect=OperationalError()):
+        with patch.object(ModuleSwitch.objects, "filter", side_effect=OperationalError()):
             self.assertIsNone(self.supervisor._reconcile_pollers({self.bot.pk: poller}, None, 1))
         self.assertTrue(poller.stop_event.is_set())
 
@@ -86,7 +86,7 @@ class TelegramDeliveryModuleTests(TestCase):
         event = Mock()
         with (
             patch.object(command, "_event", event),
-            patch("botcore.management.commands.process_private_messages.network_enabled", return_value=False),
+            patch("botcore.management.commands.process_private_messages.module_revision", return_value=None),
             patch(
                 "botcore.management.commands.process_private_messages.cleanup_expired_reply_links",
                 return_value=2,

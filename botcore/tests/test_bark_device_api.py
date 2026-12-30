@@ -213,7 +213,7 @@ class BarkDeviceAPITests(TestCase):
 
     def test_admin_is_rechecked_and_disabled_modules_or_network_do_not_allow_writes(self):
         state = self.get()
-        with patch.dict(os.environ, ENABLE_BARK_NETWORK="0"):
+        with patch("botcore.services.bark_device.network_enabled", return_value=False):
             self.assertEqual(self.get(), {**state, "can_edit": False})
             self.change(state, FIRST, 503)
         ModuleSwitch.objects.create(key="directory", enabled=False)
@@ -240,14 +240,12 @@ class BarkDeviceAPITests(TestCase):
         self.change(state, FIRST, 403)
         self.assertFalse(BarkBinding.objects.exists())
 
-    def test_live_network_switch_controls_get_and_patch_without_granting_owner_consent(self):
+    def test_old_network_denial_does_not_block_config_or_grant_owner_consent(self):
         self.change(self.get(), FIRST)
         before = self.get()
         switch = NetworkSwitch.objects.create(key="bark", enabled=False)
-        self.assertEqual(self.get(), {**before, "can_edit": False})
-        self.change(before, SECOND, 503)
-        switch.enabled = True
-        switch.save()
+        self.assertEqual(self.get(), before)
+        self.assertFalse(switch.enabled)
         with patch.dict(os.environ, ENABLE_BARK_NETWORK="0"):
             self.assertEqual(self.get(), before)
             after = self.change(before, SECOND)

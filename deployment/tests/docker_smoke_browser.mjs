@@ -140,7 +140,7 @@ async function changeVersion(page, action, version, status) {
     assert.equal(job.action, action);
     assert.equal(job.target_version, version);
     const terminalJob = page.locator(`[data-testid="release-job"][data-job-id="${job.id}"]:is([data-status="succeeded"], [data-status="failed"])`);
-    await terminalJob.waitFor({ state: 'visible', timeout: 180_000 });
+    await terminalJob.waitFor({ state: 'visible', timeout: Number(process.env.BOT_SMOKE_JOB_TIMEOUT_MS ?? 300_000) });
     assert.equal(await terminalJob.getAttribute('data-status'), status, await terminalJob.textContent());
   });
 }
@@ -154,7 +154,16 @@ try {
   await openStableModule(page);
   assert.equal((await page.request.get(deploymentJobsPath)).status(), 401);
   await login(page);
-  if (scenario === 'upgrade' || scenario === 'switch') {
+  if (scenario === 'rollback-retry') {
+    await verifyApplication(page, original);
+    await changeVersion(page, 'rollback', target, 'succeeded');
+    await waitForCurrentVersion(page, target);
+    await verifyApplication(page, target);
+    await changeVersion(page, 'upgrade', original, 'succeeded');
+    await waitForCurrentVersion(page, original);
+    await verifyApplication(page, original);
+    console.log(`已验证回退至 ${target} 后再次升级至 ${original}，数据和会话保持有效。`);
+  } else if (scenario === 'upgrade' || scenario === 'switch') {
     await verifyApplication(page, original);
     await changeVersion(page, 'upgrade', target, 'succeeded');
     await waitForCurrentVersion(page, target);

@@ -19,6 +19,7 @@ from botcore.models import (
     TelegramGroupMember, TelegramUpdateReceipt, TelegramUser, TronSubscription, TronSubscriptionDraft,
 )
 from botcore.private_notices.models import NoticePreference, PrivateConnection, PrivateDelivery
+from botcore.tests.recharge_worker import simulate_recharge_worker
 
 
 class BotModuleSwitchTests(TestCase):
@@ -191,7 +192,7 @@ class BotModuleSwitchTests(TestCase):
         self.assertFalse(PrivateSupportTask.objects.exists())
 
     def test_support_off_routes_ordinary_quotes_to_lookup_and_recharge(self):
-        self.enterContext(patch("botcore.network_health.recharge_ready", return_value=True))
+        self.enterContext(simulate_recharge_worker())
         self.disable("support", "welcome")
         address = "T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb"
         self.message(address, reply_to_message={"message_id": 7})

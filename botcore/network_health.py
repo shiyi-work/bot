@@ -65,11 +65,8 @@ WORKER_MODULES = {
 }
 
 
-def freeze_source_enabled(flags, disabled, pending_url) -> bool:
-    return "tron" not in disabled and (
-        (flags["telegram_account"][0] and "accounts" not in disabled)
-        or (flags["tron"][0] and bool(pending_url()))
-    )
+def freeze_source_enabled(disabled, pending_url) -> bool:
+    return "tron" not in disabled and ("accounts" not in disabled or bool(pending_url()))
 
 
 def _revision(name, flags, settings_stamp, options, modules):
@@ -87,7 +84,7 @@ def _settings_stamp():
 
 
 def request_generation(name: str) -> str | None:
-    """同一次读取核对按需网络许可和版本，关闭或无法读取时拒绝请求。"""
+    """同一次读取核对业务模块及其版本，关闭或无法读取时拒绝请求。"""
     if name not in NETWORKS:
         return None
     try:
@@ -199,8 +196,6 @@ def broadcast_ready() -> bool:
         name = "process_private_messages"
         # 在检查开关前固定版本，避免将群发关闭后新写入的客服心跳当作群发就绪。
         revision = generation(name)
-        if not network_enabled("telegram"):
-            return False
         # 私聊进程仍可能为其他功能上报心跳，群发提交不能沿用菜单读取时的模块快照。
         if ModuleSwitch.objects.filter(pk__in=("telegram", "broadcasts"), enabled=False).exists():
             return False
@@ -212,8 +207,8 @@ def broadcast_ready() -> bool:
 def recharge_ready(*, lock: bool = False) -> bool:
     """确认充值闸门。未解决的持久回执错误始终优先保持关闭。"""
     try:
-        # 网络已关闭时直接拒绝，不能为了读取持久错误索引而连接 Redis。
-        # 写入边界由同一事务中的网络行锁确认，避免等待期间开关被切换。
+        # 模块暂停时直接拒绝，不能为了读取持久错误索引而连接 Redis。
+        # 写入边界由同一事务中的模块行锁确认，避免等待期间开关被切换。
         if not (lock_network("tron") if lock else network_enabled("tron")):
             return False
         # 不沿用 Telegram 菜单快照。任一上级关闭时不应为就绪检查打开持久连接。
@@ -221,7 +216,7 @@ def recharge_ready(*, lock: bool = False) -> bool:
             return False
         # 回执查询错误会先写入持久 Redis，再尝试更新本地心跳。即使错误
         # 心跳因数据库短暂故障未能覆盖旧的 running 记录，开单边界也必须
-        # 看到这个持久阻断标记。取得网络许可后再读取 Redis，避免停网时
+        # 看到这个持久阻断标记。复查业务模块后再读取 Redis，避免暂停时
         # 触发不必要的连接和超时。锁等待期间新写入的阻断标记仍会在后续
         # 复核中被发现。
         from botcore.commerce.chain_receipts import (
@@ -252,7 +247,7 @@ def recharge_ready(*, lock: bool = False) -> bool:
 
 REASONS = {
     "awaiting_heartbeat": "等待工作循环首次心跳",
-    "": "", "network_disabled": "网络已关闭", "module_disabled": "业务模块已关闭",
+    "": "", "network_disabled": "服务暂不可用，请检查业务模块", "module_disabled": "业务模块已关闭",
     "disabled": "服务已暂停", "configuration": "请检查连接配置或凭据", "redis_unavailable": "持久 Redis 不可用",
     "rate_limited": "上游限流，等待重试", "upstream_error": "上游请求失败", "monitor_paused": "未开启资源采样",
     "no_sources": "没有可用的预警来源", "storage_error": "存储暂时不可用", "no_subscribers": "暂无符合条件的授权用户",

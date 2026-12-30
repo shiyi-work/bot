@@ -22,7 +22,7 @@ from botcore.commerce.services import ShopOwner
 from botcore.management.commands.scan_tron_blocks import Command
 from botcore.management.recharge_worker import RechargeWorker
 from botcore.models import (
-    BotSettings, NetworkHeartbeat, NetworkSwitch, ShopLedgerEntry, ShopRechargeNotification, TelegramBot, TelegramUser,
+    BotSettings, NetworkHeartbeat, ModuleSwitch, ShopLedgerEntry, ShopRechargeNotification, TelegramBot, TelegramUser,
 )
 from botcore.network_health import generation, pulse, recharge_ready
 from botcore.tests.test_auto_recharge import RechargeFixture, TX_ID
@@ -98,7 +98,7 @@ class WorkerLifecycleTests(TestCase):
             database.close_all.assert_called_once()
 
     def _recharge_worker_case(self, *, check_path_error=False, attempts=0, next_attempt_at=None):
-        NetworkSwitch.objects.create(pk="tron", enabled=True)
+        ModuleSwitch.objects.create(pk="tron", enabled=True)
         bot = TelegramBot.objects.create(name="充值测试", telegram_id=87654321, enabled=True)
         ShopReceivingAddress.objects.create(
             bot=bot,
@@ -241,7 +241,7 @@ class WorkerLifecycleTests(TestCase):
 
     @override_settings(TRON_REDIS_URL="redis://unreachable.example.test/0")
     def test_disabled_tron_rejects_recharge_without_opening_redis(self):
-        NetworkSwitch.objects.create(pk="tron", enabled=False, version=1)
+        ModuleSwitch.objects.create(pk="tron", enabled=False, version=1)
         with patch("botcore.tron.redis_store.get_tron_store") as open_store:
             self.assertFalse(recharge_ready())
         open_store.assert_not_called()

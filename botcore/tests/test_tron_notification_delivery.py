@@ -23,7 +23,7 @@ from botcore.bot.transport import (
 from botcore.bot.tron_notification_delivery import BATCH_SIZE, TronNotificationDelivery
 from botcore.crypto import encrypt_text
 from botcore.models import (
-    NetworkHeartbeat, NetworkSwitch, TelegramBot, TelegramBotUser, TelegramUser,
+    NetworkHeartbeat, ModuleSwitch, TelegramBot, TelegramBotUser, TelegramUser,
     TronAddress, TronNotification, TronSubscription,
 )
 from botcore.tests.test_tron_notification_events import (
@@ -502,10 +502,10 @@ class TronNotificationDeliveryTests(TransactionTestCase):
     def test_database_permission_overrides_environment_and_stops_before_send(self):
         key = self.enqueue()
         before = self.notice(key)
-        switch = NetworkSwitch.objects.create(key="telegram", enabled=True)
+        switch = ModuleSwitch.objects.create(key="telegram", enabled=True)
 
         def pause():
-            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+            ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
             return self.transport.get_me.return_value
 
         self.transport.get_me.side_effect = pause
@@ -517,9 +517,13 @@ class TronNotificationDeliveryTests(TransactionTestCase):
             call_command("deliver_tron_notifications", "--once", stdout=StringIO())
             self.transport.send_message.assert_not_called()
             self.assertEqual(self.notice(key), before)
-            with patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1"), self.assertRaises(CommandError):
-                call_command("deliver_tron_notifications", "--once", stdout=StringIO())
-            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
+            warnings = StringIO()
+            with patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1"):
+                call_command("deliver_tron_notifications", "--once", stdout=StringIO(), stderr=warnings)
+            self.assertIn("模块管理", warnings.getvalue())
+            self.transport.send_message.assert_not_called()
+            self.assertEqual(self.notice(key), before)
+            ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
             self.transport.get_me.side_effect = None
             call_command("deliver_tron_notifications", "--once", stdout=StringIO())
         self.transport.send_message.assert_called_once()
@@ -527,9 +531,8 @@ class TronNotificationDeliveryTests(TransactionTestCase):
 
     def test_command_network_gate_closes_before_constructing_worker(self):
         with (
-            patch.dict("os.environ", {"ENABLE_TELEGRAM_NETWORK": "0"}),
+            patch("botcore.management.commands.deliver_tron_notifications._pause_reason", return_value="module_disabled"),
             patch("botcore.management.commands.deliver_tron_notifications.TronNotificationDelivery") as delivery,
-            self.assertRaisesMessage(CommandError, "运行设置"),
         ):
             call_command("deliver_tron_notifications", "--once", stdout=StringIO())
         delivery.assert_not_called()

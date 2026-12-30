@@ -1,15 +1,12 @@
 import { requestBotApi } from './bot-api-error';
 
-export interface NetworkRow {
+export interface ServiceRow {
   detail: string;
-  enabled: boolean;
   key: string;
   label: string;
   last_error_at: null | string;
   last_success_at: null | string;
-  source: 'database' | 'environment';
-  state: 'error' | 'off' | 'partial' | 'ready' | 'running' | 'waiting';
-  version: number;
+  state: 'error' | 'partial' | 'ready' | 'running' | 'waiting';
   workers: string[];
 }
 
@@ -22,31 +19,23 @@ export interface WorkerRow {
   state: 'error' | 'running' | 'stale' | 'stopped' | 'unknown' | 'waiting';
 }
 
-export interface NetworkControls {
+export interface RuntimeStatus {
   active_recharges: number;
-  // 接口返回布尔值。当就绪结果与同一次读取的许可或心跳矛盾时，客户端标为未知。
+  // 接口返回布尔值。当就绪结果与同一次读取的服务或心跳矛盾时，客户端标为未知。
   broadcast_ready: boolean | null;
-  can_manage: boolean;
-  networks: NetworkRow[];
+  services: ServiceRow[];
   pending_messages: number;
   recharge_ready: boolean | null;
   workers: WorkerRow[];
-}
-
-export interface NetworkChange {
-  confirm_pending?: number;
-  confirm_recharges?: number;
-  enabled: boolean;
-  version: number;
 }
 
 function isCount(value: number) {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
-function hasIdentity(row: NetworkRow | WorkerRow) {
+function hasIdentity(row: ServiceRow | WorkerRow) {
   return (
-    typeof row.key === 'string' &&
+    typeof row?.key === 'string' &&
     /^[a-z][a-z0-9_]*$/u.test(row.key) &&
     typeof row.label === 'string' &&
     typeof row.detail === 'string' &&
@@ -54,7 +43,7 @@ function hasIdentity(row: NetworkRow | WorkerRow) {
   );
 }
 
-export function observedWorker(data: NetworkControls, key: string) {
+export function observedWorker(data: RuntimeStatus, key: string) {
   const matches = data.workers.filter((worker) => worker.key === key);
   const worker = matches[0];
   if (
@@ -75,11 +64,10 @@ export function observedWorker(data: NetworkControls, key: string) {
 }
 
 // 轮询可独立运行。旧服务端未标明停用时，缺少投递心跳仍需复核。
-export function telegramStatusConflict(data: NetworkControls, row: NetworkRow) {
+export function telegramStatusConflict(data: RuntimeStatus, row: ServiceRow) {
   if (row.key !== 'telegram' || row.state !== 'running') return false;
   const delivery = observedWorker(data, 'process_private_messages');
   return (
-    !row.enabled ||
     data.broadcast_ready === null ||
     observedWorker(data, 'run_bot')?.state !== 'running' ||
     (delivery?.state !== 'running' && delivery?.required !== false)
@@ -87,47 +75,42 @@ export function telegramStatusConflict(data: NetworkControls, row: NetworkRow) {
 }
 
 function verifyReadiness(
-  data: NetworkControls,
+  data: RuntimeStatus,
   ready: boolean,
   network: string,
   tasks: string[],
 ) {
   if (!ready) return false;
-  const row = data.networks.find((item) => item.key === network);
-  if (
-    !row?.enabled ||
-    !['error', 'partial', 'running', 'waiting'].includes(row.state)
-  )
-    return null;
+  // checked 已验证服务状态。聚合状态包含多个独立任务，就绪仍须核对本操作的心跳。
+  if (!data.services.some((item) => item.key === network)) return null;
   return tasks.every((key) => observedWorker(data, key)?.state === 'running')
     ? true
     : null;
 }
 
-function checked(data: NetworkControls) {
-  // 缺少影响范围或版本时不可把它当作 0 提交。
+function checked(data: RuntimeStatus) {
+  // 缺少任务或统计值时，不能把它当成已就绪或零积压。
   if (
-    typeof data?.can_manage !== 'boolean' ||
-    typeof data.broadcast_ready !== 'boolean' ||
+    typeof data?.broadcast_ready !== 'boolean' ||
     typeof data.recharge_ready !== 'boolean' ||
     !isCount(data.pending_messages) ||
     !isCount(data.active_recharges) ||
     !Array.isArray(data.workers) ||
     !data.workers.every((worker) => hasIdentity(worker)) ||
-    !Array.isArray(data.networks) ||
-    !data.networks.every(
-      (row: NetworkRow) =>
+    !Array.isArray(data.services) ||
+    !data.services.every(
+      (row: ServiceRow) =>
         hasIdentity(row) &&
-        ['database', 'environment'].includes(row.source) &&
-        typeof row.enabled === 'boolean' &&
+        ['error', 'partial', 'ready', 'running', 'waiting'].includes(
+          row.state,
+        ) &&
         Array.isArray(row.workers) &&
-        row.workers.every((key) => typeof key === 'string') &&
-        isCount(row.version),
+        row.workers.every((key) => typeof key === 'string'),
     ) ||
-    new Set(data.networks.map((row: NetworkRow) => row.key)).size !==
-      data.networks.length
+    new Set(data.services.map((row: ServiceRow) => row.key)).size !==
+      data.services.length
   ) {
-    throw new Error('网络状态响应不完整');
+    throw new Error('运行状态响应不完整');
   }
   return {
     ...data,
@@ -141,17 +124,9 @@ function checked(data: NetworkControls) {
   };
 }
 
-export function getNetworkControlsApi(signal?: AbortSignal) {
-  return requestBotApi<NetworkControls>('/network-controls/', {
+export function getRuntimeStatusApi(signal?: AbortSignal) {
+  return requestBotApi<RuntimeStatus>('/runtime-status/', {
     signal,
     timeout: 10_000,
   }).then(checked);
-}
-
-export function setNetworkControlApi(key: string, data: NetworkChange) {
-  return requestBotApi<NetworkControls>(
-    `/network-controls/${encodeURIComponent(key)}/`,
-    { data, method: 'PATCH', timeout: 15_000 },
-    ['enabled', 'version', 'confirm_pending', 'confirm_recharges'],
-  ).then(checked);
 }

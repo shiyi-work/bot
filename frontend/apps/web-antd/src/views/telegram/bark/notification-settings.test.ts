@@ -4,7 +4,7 @@ import type {
   UserNotificationSettings,
 } from '#/api/telegram-directory';
 
-import { createApp, h, nextTick, shallowRef } from 'vue';
+import { createApp, defineComponent, h, nextTick, shallowRef } from 'vue';
 
 import { message } from 'ant-design-vue';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -22,6 +22,25 @@ const moduleEnabled = vi.hoisted(() => vi.fn((_key: string) => true));
 vi.mock('#/api/telegram-directory', () => api);
 vi.mock('#/store', () => ({ useAuthStore: () => ({ moduleEnabled }) }));
 vi.mock('#/api/request', () => ({ requestClient: {} }));
+
+// 保留真实弹窗、表单和传送节点。测试中切换用户会立即卸载，不能留下访问旧文档的入场回调。
+vi.mock('ant-design-vue', async (importOriginal) => {
+  const ant = await importOriginal<typeof import('ant-design-vue')>();
+  return {
+    ...ant,
+    Modal: defineComponent({
+      inheritAttrs: false,
+      setup(_, { attrs, slots }) {
+        return () =>
+          h(
+            ant.Modal,
+            { ...attrs, maskTransitionName: '', transitionName: '' },
+            slots,
+          );
+      },
+    }),
+  };
+});
 
 const bot = { id: 101, name: '主要机器人' };
 const user: TelegramUser = {

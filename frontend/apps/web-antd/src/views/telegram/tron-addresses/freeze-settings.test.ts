@@ -1,6 +1,6 @@
 import type { FreezeSettings } from '#/api/tron-freeze';
 
-import { createApp, nextTick, shallowRef } from 'vue';
+import { createApp, nextTick, ref, shallowRef } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
 import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest';
@@ -12,16 +12,24 @@ const api = vi.hoisted(() => ({
   request: vi.fn(),
   get: vi.fn(),
 }));
-const manage = shallowRef(true);
+const permissions = ref(new Set<string>());
+const accountsEnabled = shallowRef(true);
 const tronEnabled = shallowRef(true);
+const session = ref({
+  authenticated: true,
+  can_manage_network_options: false,
+  user: { id: '1' },
+});
 vi.mock('#/api/request', () => ({
   requestClient: { get: api.get, instance: { request: api.request } },
 }));
 vi.mock('#/store', () => ({
   useAuthStore: () => ({
-    can: (name: string) => name !== 'settings.manage' || manage.value,
-    moduleEnabled: (key: string) => key !== 'tron' || tronEnabled.value,
-    session: { user: { id: '1' } },
+    can: (name: string) => permissions.value.has(name),
+    moduleEnabled: (key: string) =>
+      (key !== 'tron' || tronEnabled.value) &&
+      (key !== 'accounts' || accountsEnabled.value),
+    session: session.value,
   }),
 }));
 
@@ -80,8 +88,18 @@ function toggle() {
 }
 
 beforeEach(() => {
-  manage.value = true;
+  permissions.value = new Set([
+    'accounts.manage',
+    'modules.manage',
+    'settings.manage',
+    'tron.manage',
+    'tron.operate',
+    'tron.read',
+  ]);
+  accountsEnabled.value = true;
   tronEnabled.value = true;
+  session.value.authenticated = true;
+  session.value.can_manage_network_options = false;
   api.get.mockResolvedValue({ results: [], count: 0 });
   api.request.mockResolvedValue({ data: sources });
 });
@@ -92,22 +110,88 @@ afterEach(() => {
 });
 
 it('只有运行设置管理员能查看预警配置、加载接口和提交', async () => {
-  manage.value = false;
+  permissions.value.delete('settings.manage');
   await mountPage();
   expect(document.body.textContent).not.toContain('冻结预警设置');
   expect(api.request).not.toHaveBeenCalled();
-  manage.value = true;
+  permissions.value.add('settings.manage');
   await vi.waitFor(() => expect(button('保存预警来源')).toBeDefined());
   toggle();
   await nextTick();
   const save = button('保存预警来源');
   assert(save);
-  manage.value = false;
+  permissions.value.delete('settings.manage');
   save.click();
   await nextTick();
   expect(api.request).toHaveBeenCalledTimes(1);
   expect(document.body.textContent).not.toContain('冻结预警设置');
 });
+
+it('仅能查看地址和管理冻结设置时，模块启用、采集与投递指引随授权变化', async () => {
+  permissions.value = new Set(['settings.manage', 'tron.read']);
+  accountsEnabled.value = false;
+  await mountPage();
+  await vi.waitFor(() => expect(button('保存预警来源')).toBeDefined());
+  const text = () => document.querySelector('.freeze-settings')?.textContent;
+  const expectLimited = () => {
+    expect(text()).toContain('可提前保存配置');
+    expect(text()).not.toContain('模块管理');
+    expect(text()).toContain('请联系管理员启用 Telegram 账号');
+    expect(text()).toContain('请联系管理员核对冻结预警采集进程的运行状态');
+    expect(text()).toContain('请联系管理员核对机器人轮询与投递');
+    expect(text()).toContain('TRON 通知投递进程');
+  };
+  expectLimited();
+
+  permissions.value.add('modules.manage');
+  await nextTick();
+  expect(text()).toContain('请在模块管理中启用 Telegram 账号');
+  expect(text()).toContain('请在模块管理中核对冻结预警采集进程的运行状态');
+  expect(text()).toContain('请在模块管理中核对机器人轮询与投递');
+
+  permissions.value.delete('modules.manage');
+  await nextTick();
+  expectLimited();
+  expect(api.request).toHaveBeenCalledOnce();
+});
+
+it('只有账号模块可用且具备账号管理权限时才引导登录 Telegram 账号', async () => {
+  permissions.value = new Set(['settings.manage', 'tron.read']);
+  api.request.mockResolvedValue({
+    data: { ...sources, accounts: [], sentinel_available: true },
+  });
+  await mountPage();
+  const text = () => document.querySelector('.freeze-settings')?.textContent;
+  await vi.waitFor(() => expect(text()).toContain('暂无可用账号'));
+  expect(text()).not.toContain('在「Telegram 账号」中登录');
+  expect(text()).toContain('请联系管理员登录 Telegram 账号');
+
+  permissions.value.add('accounts.manage');
+  await nextTick();
+  expect(text()).toContain('请先在「Telegram 账号」中登录');
+  accountsEnabled.value = false;
+  await nextTick();
+  expect(text()).not.toContain('在「Telegram 账号」中登录');
+  expect(text()).toContain('请联系管理员登录 Telegram 账号');
+});
+
+it.each([false, true])(
+  '交易池节点配置指引同时要求已认证和节点管理权限，认证状态为 %s',
+  async (authenticated) => {
+    session.value.authenticated = authenticated;
+    session.value.can_manage_network_options = true;
+    await mountPage();
+    const text = () => document.querySelector('.freeze-settings')?.textContent;
+    await vi.waitFor(() => expect(text()).toContain('允许访问的主机'));
+    expect(text()?.includes('请在运行设置中配置交易池节点')).toBe(
+      authenticated,
+    );
+    session.value.can_manage_network_options = false;
+    await nextTick();
+    expect(text()).not.toContain('请在运行设置中配置交易池节点');
+    expect(text()).toContain('请联系管理员配置交易池节点');
+  },
+);
 
 it('停用 TRON 模块时关闭预警设置，阻止已打开的草稿提交', async () => {
   await mountPage();
@@ -140,7 +224,7 @@ it('部署未就绪可保存来源开关和账号，提交期间不允许重复�
   expect(document.body.textContent).not.toContain('ENABLE_');
   expect(
     document.querySelector('a[href="/admin/settings?tab=network"]'),
-  ).not.toBeNull();
+  ).toBeNull();
   expect(document.body.textContent).toContain('机器人令牌可用');
   expect(api.request).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ url: path }),

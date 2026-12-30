@@ -9,7 +9,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from telethon import errors, types
 
-from botcore.models import BarkBinding, BotSettings, NetworkSwitch, TelegramBot, TelegramLoginAccount, TelegramUser
+from botcore.models import BarkBinding, BotSettings, ModuleSwitch, TelegramBot, TelegramLoginAccount, TelegramUser
 from botcore.tron.addresses import hex_to_address
 from botcore.tron.freeze_sentinel import BOT_ID, GROUP_ID, SentinelUnavailable, poll_sentinel
 
@@ -95,8 +95,10 @@ class SentinelTests(TestCase):
         self.assertEqual(poll_sentinel(self.account, 0, self.now - timedelta(seconds=90)), (len(changes), []))
 
     def test_network_disabled_ineligible_or_busy_account_never_opens_connection(self):
-        with patch.dict(os.environ, {"ENABLE_TELEGRAM_ACCOUNT_NETWORK": "0"}), self.assertRaises(SentinelUnavailable):
+        pause = ModuleSwitch.objects.create(key="accounts", enabled=False)
+        with self.assertRaises(SentinelUnavailable):
             poll_sentinel(self.account, 10, self.since)
+        pause.delete()
         TelegramLoginAccount.objects.filter(pk=self.account.pk).update(status=TelegramLoginAccount.Status.PENDING)
         with self.assertRaises(SentinelUnavailable):
             poll_sentinel(self.account, 10, self.since)
@@ -110,8 +112,8 @@ class SentinelTests(TestCase):
         with patch.dict(os.environ, ENABLE_BARK_NETWORK="1"), self.assertRaises(SentinelUnavailable):
             poll_sentinel(self.account, 10, self.since)
         self.factory.assert_not_called()
-        with patch.dict(os.environ, ENABLE_BARK_NETWORK="0"):
-            self.assertEqual(poll_sentinel(self.account, 10, self.since), (10, []))
+        ModuleSwitch.objects.create(key="bark", enabled=False)
+        self.assertEqual(poll_sentinel(self.account, 10, self.since), (10, []))
 
     def test_wrong_account_or_group_never_reads_history(self):
         for me in (None, types.User(id=501, bot=False), types.User(id=500, bot=True)):
@@ -159,7 +161,7 @@ class SentinelTests(TestCase):
 
     def test_switch_off_during_account_check_prevents_further_telegram_reads(self):
         async def close_account_network():
-            await NetworkSwitch.objects.acreate(pk="telegram_account", enabled=False)
+            await ModuleSwitch.objects.acreate(pk="accounts", enabled=False)
             return types.User(id=500, bot=False)
 
         self.client.get_me.side_effect = close_account_network
@@ -171,7 +173,7 @@ class SentinelTests(TestCase):
 
     def test_switch_off_while_connecting_skips_identity_and_history_reads(self):
         async def close_account_network():
-            await NetworkSwitch.objects.acreate(pk="telegram_account", enabled=False)
+            await ModuleSwitch.objects.acreate(pk="accounts", enabled=False)
 
         self.client.connect.side_effect = close_account_network
         with self.assertRaises(SentinelUnavailable):

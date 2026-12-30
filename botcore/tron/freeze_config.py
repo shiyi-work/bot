@@ -1,4 +1,4 @@
-"""外部预警来源的网络许可、节点校验与订阅生效边界。"""
+"""外部预警来源的模块检查、节点校验与订阅生效边界。"""
 
 from datetime import datetime
 from ipaddress import ip_address
@@ -52,7 +52,7 @@ def pending_url() -> str:
 
 
 def availability() -> dict[str, bool]:
-    """兼容原 API，只表示网络许可与节点配置，不推断进程在线。"""
+    """兼容原 API，只表示业务模块与节点配置，不推断进程在线。"""
     return {
         "pending_available": network_enabled("tron") and bool(pending_url()),
         "sentinel_available": network_enabled("telegram_account"),

@@ -109,57 +109,91 @@ fi
 
 pids=()
 services=()
+vite_pid=""
 network_pid=""
+
+# macOS Bash 3.2 没有带超时的 wait，先按 0.1 秒轮询 PID 或独立进程组。
+wait_for_stop() {
+  local target="$1" attempts="$2" i
+  for ((i = 0; i < attempts; i++)); do
+    kill -0 -- "${target}" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  ! kill -0 -- "${target}" 2>/dev/null
+}
+
 cleanup() {
   trap - EXIT
   trap '' INT TERM
   runtime_log INFO launcher.stopping '正在停止本次启动的服务。'
-  # 先记录服务进程树，退出时一并清理派生进程。
-  local descendants pid
-  if ((${#services[@]})); then
-    descendants=$(ps -axo pid=,ppid= | awk -v roots="${pids[*]}" '
-      { parent[$1] = $2 }
-      END {
-        count = split(roots, ids, " ")
-        for (i = 1; i <= count; i++) service[ids[i]] = 1
-        for (pid in parent) {
-          for (p = pid; p in parent && !service[p] && parent[p] != p; p = parent[p]) {}
-          if (service[p]) print pid
-        }
-      }
-    ')
-    while read -r pid; do
-      if [[ -n "${pid}" ]]; then
-        kill "${pid}" 2>/dev/null || true
-      fi
-    done <<< "${descendants}"
+  if ((${#services[@]} == 0)); then return; fi
+  local pid
+  # 三个服务各自成组。只使用本次登记的组长，不按端口或进程列表查杀。
+  for pid in "${pids[@]}"; do
+    if [[ "${pid}" == "${vite_pid}" ]]; then
+      # Vite 可能仍在向 Sass 写入，先让它自行关闭编译器。
+      kill -TERM "${pid}" 2>/dev/null || true
+    else
+      kill -TERM -- "-${pid}" 2>/dev/null || true
+    fi
+  done
+  if [[ -n "${vite_pid}" ]]; then
+    wait_for_stop "${vite_pid}" 20 || true
+    kill -TERM -- "-${vite_pid}" 2>/dev/null || true
   fi
-  wait 2>/dev/null || true
-  # 兜底清理仍留在监督器原进程组内的进程，包括已脱离父子关系的启动辅助进程。
-  if [[ -n "${network_pid}" ]]; then
-    kill -KILL -- "-${network_pid}" 2>/dev/null || true
-  fi
+  for pid in "${pids[@]}"; do
+    # 监督器需要至多 8 秒回收它独立管理的业务进程组。
+    if [[ "${pid}" == "${network_pid}" ]]; then
+      wait_for_stop "${pid}" 90 || true
+    fi
+    if ! wait_for_stop "-${pid}" 10; then
+      kill -KILL -- "-${pid}" 2>/dev/null || true
+      wait_for_stop "-${pid}" 10 || true
+    fi
+    # macOS 上组探测可能先于组长退出而失败，单独限时等直接子进程退出后再回收。
+    if wait_for_stop "${pid}" 10; then
+      wait "${pid}" 2>/dev/null || true
+    fi
+  done
 }
+# 在派生进程到登记 PID 的窗口内收到退出信号时，先确保 cleanup 能找到它。
+pending_exit=0
+defer_exit() {
+  trap 'pending_exit=130' INT
+  trap 'pending_exit=143' TERM
+}
+
+register_service() {
+  services+=("$1")
+  pids+=("$2")
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if ((pending_exit)); then exit "${pending_exit}"; fi
+}
+
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
 LOOPBACK_WEB=0
 loopback_hosts=""
+web_settings="${DJANGO_SETTINGS_MODULE:-config.settings}"
 if is_loopback_host "${BACKEND_HOST}" && is_loopback_host "${FRONTEND_HOST}"; then
   LOOPBACK_WEB=1
   # Vite 代理保留前端 Host，Django 还需要接受直接访问的后端地址。
   loopback_hosts="${BACKEND_HOST},${frontend_url_host}"
-fi
-# 旧版显式参数只为本次启动提供默认值。Web 与监督器读取相同默认值，已保存的开关优先。
-if ((WITH_BOT || WITH_TRON_NOTIFICATIONS)); then
-  export ENABLE_TELEGRAM_NETWORK=1
+  if [[ "${web_settings}" == "config.settings" ]]; then
+    web_settings="scripts.dev_settings"
+  fi
 fi
 # 已保存的连接由下次整组启动读取，避免 Django 单独重载后与后台任务使用不同的连接。
-BOT_LOCAL_SUPPORT_SETTINGS="${LOOPBACK_WEB}" BOT_DEV_LOOPBACK_HOSTS="${loopback_hosts}" \
-  "${PYTHON[@]}" -u manage.py runserver "${BACKEND_HOST}:${BACKEND_PORT}" --noreload &
-pids+=("$!")
-services+=(Django)
+defer_exit
+set -m
+DJANGO_SETTINGS_MODULE="${web_settings}" BOT_LOCAL_SUPPORT_SETTINGS="${LOOPBACK_WEB}" BOT_DEV_LOOPBACK_HOSTS="${loopback_hosts}" \
+  "${PYTHON[@]}" -u manage.py runserver "${BACKEND_HOST}:${BACKEND_PORT}" --noreload </dev/null &
+django_pid=$!
+set +m
+register_service Django "${django_pid}"
 runtime_log INFO launcher.backend_starting 'Django 后端地址。' "port=${BACKEND_PORT}" \
   "$(printf 'url=%q' "http://${BACKEND_HOST}:${BACKEND_PORT}/")"
 debug_log launcher.child_started 'Django 进程已创建。' 'service=Django' "pid=${pids[0]}"
@@ -170,13 +204,22 @@ case "${proxy_host}" in
   0.0.0.0) proxy_host=127.0.0.1 ;;
   '[::]') proxy_host='[::1]' ;;
 esac
+# 为前端建立独立进程组。保留后台服务的空输入，避免终端读取使整个组挂起。
+defer_exit
+set -m
 (
-  cd "${ROOT_DIR}/frontend"
+  # 直接接管监听进程，确保 cleanup 的 wait 覆盖 Vite 退出。pnpm 包装进程可能先于 Vite 结束。
+  cd "${ROOT_DIR}/frontend/apps/web-antd"
+  vite_args=(--mode development --host "${FRONTEND_HOST}" --port "${FRONTEND_PORT}")
+  # Vben 通过 npm_lifecycle_script 选择 .env.development，保留工作区开发脚本的运行环境。
+  export INIT_CWD="${ROOT_DIR}/frontend" npm_lifecycle_event=dev npm_lifecycle_script="pnpm vite ${vite_args[*]}"
+  export PATH="${PWD}/node_modules/.bin:${INIT_CWD}/node_modules/.bin:${PATH}"
   BOT_DEV_BACKEND_URL="http://${proxy_host}:${BACKEND_PORT}" \
-    exec pnpm --filter @vben/web-antd dev --host "${FRONTEND_HOST}" --port "${FRONTEND_PORT}"
-) &
-pids+=("$!")
-services+=(Vite)
+    exec "${INIT_CWD}/node_modules/.bin/vite" "${vite_args[@]}"
+) </dev/null &
+vite_pid=$!
+set +m
+register_service Vite "${vite_pid}"
 runtime_log INFO launcher.frontend_starting 'Vite 前端地址。' "port=${FRONTEND_PORT}" \
   "$(printf 'url=%q' "http://${frontend_url_host}:${FRONTEND_PORT}/")"
 debug_log launcher.child_started 'Vite 进程已创建。' 'service=Vite' "pid=${pids[1]}" \
@@ -188,14 +231,14 @@ worker_options=(--local-launcher --verbosity "${verbosity}")
 if ((LOOPBACK_WEB)); then worker_options+=(--loopback-web); fi
 if ((WITH_BOT)); then worker_options+=(--with-bot); fi
 if ((WITH_TRON_NOTIFICATIONS)); then worker_options+=(--with-tron-notifications); fi
-runtime_log INFO launcher.supervisor_starting '正在启动网络任务监督进程，网络许可跟随运行设置。'
+runtime_log INFO launcher.supervisor_starting '正在启动网络任务监督进程，任务跟随业务模块状态。'
 # 监督器独占启动组。各业务命令由监督器另建进程组，监督器意外退出时由组长负责清理。
+defer_exit
 set -m
 "${PYTHON[@]}" -u manage.py supervise_network_workers "${worker_options[@]}" &
 network_pid=$!
 set +m
-pids+=("${network_pid}")
-services+=(NetworkSupervisor)
+register_service NetworkSupervisor "${network_pid}"
 debug_log launcher.child_started '网络任务监督进程已创建。' 'service=NetworkSupervisor' "pid=${network_pid}"
 
 runtime_log INFO launcher.waiting '按 Ctrl+C 停止本次启动的服务。'

@@ -12,7 +12,7 @@ from botcore.bot.polling import BotPoller, BotPolling
 from botcore.bot.transport import TelegramBotAPITransport, TelegramBotIdentity, TelegramNetworkDisabled
 from botcore.bot.updates import handle_update
 from botcore.crypto import encrypt_text
-from botcore.models import NetworkSwitch, TelegramBot, TelegramUpdateReceipt, TelegramUser
+from botcore.models import ModuleSwitch, TelegramBot, TelegramUpdateReceipt, TelegramUser
 
 
 def _message():
@@ -26,7 +26,7 @@ class TelegramNetworkTests(TestCase):
         self.bot = TelegramBot.objects.create(
             name="网络测试", telegram_id=17, enabled=True, token_ciphertext=encrypt_text("17:offline"),
         )
-        self.switch = NetworkSwitch.objects.create(key="telegram", enabled=False)
+        self.switch = ModuleSwitch.objects.create(key="telegram", enabled=False)
         self.transport = TelegramBotAPITransport("17:offline")
         self.open = self.enterContext(patch("botcore.bot.transport.urllib.request.urlopen"))
 
@@ -48,13 +48,13 @@ class TelegramNetworkTests(TestCase):
             with self.subTest(invoke=invoke), self.assertRaises(TelegramNetworkDisabled):
                 invoke()
         self.open.assert_not_called()
-        with self.assertRaisesMessage(CommandError, "Telegram 网络访问未启用"):
+        with self.assertRaisesMessage(CommandError, "模块管理"):
             call_command("run_bot", "--once", stdout=StringIO())
 
     @patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="0")
     def test_once_and_business_subscription_follow_new_switches_without_restart(self):
         self.set_network(True)
-        source = NetworkSwitch.objects.create(key="private_notice", enabled=False)
+        source = ModuleSwitch.objects.create(key="private_notices", enabled=False)
         self.open.return_value = BytesIO(b'{"ok":true,"result":[]}')
         with patch("botcore.bot.polling.pulse") as pulse:
             call_command("run_bot", "--once", "--bot-id", str(self.bot.pk), stdout=StringIO())
@@ -73,7 +73,8 @@ class TelegramNetworkTests(TestCase):
         self.assertEqual(self.open.call_count, 2)
 
     def test_disabled_before_reply_preserves_receipt_for_one_successful_replay(self):
-        with self.assertRaises(TelegramNetworkDisabled):
+        self.set_network(True)
+        with patch.object(self.transport, "send_message", side_effect=TelegramNetworkDisabled), self.assertRaises(TelegramNetworkDisabled):
             handle_update(_message(), self.transport, bot=self.bot)
         self.open.assert_not_called()
         self.assertTrue(TelegramUpdateReceipt.objects.get().pending_replies)
@@ -91,13 +92,13 @@ class PollingNetworkTests(TransactionTestCase):
             name="轮询", enabled=True, telegram_id=17, token_ciphertext=encrypt_text("17:offline"),
         )
         self.polling = BotPolling(emit=Mock())
-        self.switch = NetworkSwitch.objects.create(key="telegram", enabled=True)
+        self.switch = ModuleSwitch.objects.create(key="telegram", enabled=True)
 
     def test_network_disabled_during_poll_stops_before_processing_or_acknowledging(self):
         poller = BotPoller(self.bot, "17:offline")
 
         def pause(**kwargs):
-            NetworkSwitch.objects.filter(pk=self.switch.pk).update(enabled=False, version=2)
+            ModuleSwitch.objects.filter(pk=self.switch.pk).update(enabled=False, version=2)
             return [_message()]
 
         with (
@@ -140,8 +141,8 @@ class PollingNetworkTests(TransactionTestCase):
         pollers = {self.bot.pk: poller}
         self.polling._reconcile_pollers(pollers, None, 1)
         self.assertFalse(poller.stop_event.is_set())
-        NetworkSwitch.objects.filter(pk="telegram").update(enabled=False, version=2)
-        NetworkSwitch.objects.filter(pk="telegram").update(enabled=True, version=3)
+        ModuleSwitch.objects.filter(pk="telegram").update(enabled=False, version=2)
+        ModuleSwitch.objects.filter(pk="telegram").update(enabled=True, version=3)
         self.polling._reconcile_pollers(pollers, None, 1)
         self.assertTrue(poller.stop_event.is_set())
         with patch("botcore.bot.polling.pulse") as heartbeat:

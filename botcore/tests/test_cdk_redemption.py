@@ -25,6 +25,7 @@ from botcore.commerce.models import (
 )
 from botcore.commerce.services import ShopError, ShopOwner, get_shop_account, place_order, shop_summary
 from botcore.models import ModuleSwitch, PrivateSupportTask, TelegramBot, TelegramUpdateReceipt, TelegramUser
+from botcore.tests.recharge_worker import simulate_recharge_worker
 
 
 TELEGRAM_BOT_ID = 123456789
@@ -229,7 +230,7 @@ class CdkRedemptionTests(TestCase):
 
     def test_stored_value_code_remains_independent_of_chain_verification(self):
         ModuleSwitch.objects.create(key="tron", enabled=False)
-        with patch("botcore.network_health.recharge_ready", return_value=False) as chain:
+        with simulate_recharge_worker(ready=False) as chain:
             code, _ = self.recharge_code()
             redemption = redeem_code(self.owner, code)
             self.assertEqual(redeem_code(self.owner, code), redemption)

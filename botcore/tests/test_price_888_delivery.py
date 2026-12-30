@@ -7,7 +7,6 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.core.management import call_command
-from django.core.management.base import CommandError
 from django.db import connection
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
@@ -17,7 +16,8 @@ from botcore.bot.transport import (
     TelegramBotIdentity, TelegramNetworkDisabled, TelegramRateLimited, TelegramReplyRejected,
 )
 from botcore.crypto import encrypt_text
-from botcore.models import NetworkSwitch, Price888Watch, TelegramBot, TelegramUser
+from botcore.models import ModuleSwitch, Price888Watch, TelegramBot, TelegramUser
+from botcore.modules import set_module
 from botcore.services.fragment_prices import Listing, Market, MarketUnavailable
 
 
@@ -57,8 +57,9 @@ class Price888DeliveryTests(TransactionTestCase):
         watch = self.watch(enabled=False)
         self.assertFalse(any(self.batch().values()))
         Price888Watch.objects.filter(pk=watch.pk).update(enabled=True)
-        with override_settings(ENABLE_PRICE_888_NETWORK=False):
-            self.assertFalse(any(self.batch().values()))
+        pause = ModuleSwitch.objects.create(key="price_888", enabled=False)
+        self.assertFalse(any(self.batch().values()))
+        pause.delete()
         self.assertFalse(any(delivery.deliver_price_888_batch(stopping=lambda: True).values()))
         for model, field, disabled, enabled in (
             (TelegramUser, "is_active", False, True), (TelegramUser, "is_bot", True, False),
@@ -100,13 +101,13 @@ class Price888DeliveryTests(TransactionTestCase):
         watch = self.watch()
 
         def pause(value):
-            NetworkSwitch.objects.create(key="price_888", enabled=False)
+            ModuleSwitch.objects.create(key="price_888", enabled=False)
             return value
 
         self.fetch.side_effect = lambda: pause(self.market())
         self.assertFalse(any(self.batch().values()))
         self.factory.assert_not_called()
-        NetworkSwitch.objects.filter(key="price_888").delete()
+        ModuleSwitch.objects.filter(key="price_888").delete()
         self.fetch.side_effect = self.market
         self.transport.get_me.side_effect = lambda: pause(TelegramBotIdentity(101, self.bot.name, None))
         self.assertEqual(self.batch()["skipped"], 1)
@@ -114,7 +115,7 @@ class Price888DeliveryTests(TransactionTestCase):
         watch.refresh_from_db()
         self.assertFalse(watch.triggered)
         self.assertIsNone(watch.lease_id)
-        NetworkSwitch.objects.filter(key="price_888").update(enabled=True)
+        ModuleSwitch.objects.filter(key="price_888").update(enabled=True)
         self.transport.get_me.side_effect = None
         self.assertEqual(self.batch()["sent"], 1)
 
@@ -131,11 +132,11 @@ class Price888DeliveryTests(TransactionTestCase):
 
     def test_toggle_off_and_on_during_read_discards_the_old_sample(self):
         watch = self.watch()
-        switch = NetworkSwitch.objects.create(key="price_888", enabled=True)
+        switch = ModuleSwitch.objects.create(key="price_888", enabled=True)
 
         def read():
-            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
-            NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
+            ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=False, version=2)
+            ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=3)
             return self.market()
 
         self.fetch.side_effect = read
@@ -312,16 +313,27 @@ class Price888DeliveryTests(TransactionTestCase):
         self.transport.get_me.side_effect = None
         self.assertEqual(self.batch()["sent"], 2)
 
-    def test_management_command_network_gate_and_sanitized_report(self):
-        self.watch()
-        with patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="0"), self.assertRaises(CommandError):
-            call_command("process_private_messages", "--once", stdout=StringIO())
+    def test_command_preserves_due_watch_during_telegram_pause_and_sanitizes_report(self):
+        watch = self.watch()
+        self.assertTrue(set_module("telegram", enabled=False, version=0))
+        errors = StringIO()
+        call_command("process_private_messages", "--once", stdout=StringIO(), stderr=errors)
+        self.assertIn("模块管理", errors.getvalue())
         self.fetch.assert_not_called()
+        self.factory.assert_not_called()
+        watch.refresh_from_db()
+        self.assertEqual((watch.triggered, watch.lease_id, watch.next_check_at), (False, None, self.now))
+
+        self.assertTrue(set_module("telegram", enabled=True, version=1))
         output = StringIO()
-        with patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="1", ENABLE_TRON_NETWORK="0"):
+        with patch.dict("os.environ", ENABLE_TELEGRAM_NETWORK="0", ENABLE_TRON_NETWORK="0"):
             call_command("process_private_messages", "--once", stdout=output)
         self.assertIn("队列=+888 地板价", output.getvalue())
         self.assertIn("已发送=1", output.getvalue())
         for private in ("88800000004", str(self.user.telegram_id), "synthetic"):
             self.assertNotIn(private, output.getvalue())
+        self.fetch.assert_called_once()
         self.transport.send_message.assert_called_once()
+        watch.refresh_from_db()
+        self.assertTrue(watch.triggered)
+        self.assertIsNone(watch.lease_id)

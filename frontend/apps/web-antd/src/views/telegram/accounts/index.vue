@@ -5,7 +5,6 @@ import type { TelegramLoginAccount } from '#/api/telegram-accounts';
 
 import { onMounted, reactive, shallowRef, useTemplateRef } from 'vue';
 
-import { LOGIN_PATH } from '@vben/constants';
 import { ChevronRight, MonitorSmartphone, RotateCw, User } from '@vben/icons';
 
 import {
@@ -16,7 +15,6 @@ import {
   message,
   Popconfirm,
   Space,
-  Switch,
   Table,
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
@@ -30,10 +28,9 @@ import {
 import { useAuthStore } from '#/store';
 
 import ManagementPage from '../components/management-page.vue';
-import NetworkSettingsLink from '../components/network-settings-link.vue';
 import { useLatestList } from '../use-latest-list';
 import AccountLoginModal from './account-login-modal.vue';
-import { useAccountNetwork } from './use-account-network';
+import { useLoginStatus } from './use-login-status';
 
 const auth = useAuthStore();
 const loginModal = useTemplateRef('loginModal');
@@ -41,14 +38,10 @@ const checkingAccountIds = reactive(new Set<number>());
 const keyword = shallowRef('');
 const {
   busy: networkBusy,
-  canManage: canManageNetwork,
   ready: loginReady,
   refresh: refreshNetwork,
-  restriction: networkRestriction,
-  saving: savingNetwork,
   status: network,
-  toggle: toggleNetwork,
-} = useAccountNetwork();
+} = useLoginStatus();
 const {
   items: accounts,
   load: loadAccounts,
@@ -232,60 +225,20 @@ onMounted(loadAccounts);
       <section class="account-network">
         <div>
           <h3 class="font-semibold">账号登录与会话检查</h3>
-          <p v-if="!network && networkBusy">正在读取开关状态…</p>
+          <p v-if="networkBusy">正在核对登录条件…</p>
           <p v-else-if="!network" role="alert">
-            未能读取开关状态，请刷新重试。
+            未能读取登录状态，请刷新重试。
           </p>
-          <template v-else>
-            <p>
-              版本 {{ network.network_version }} ·
-              {{ network.network_enabled ? '许可开启' : '许可关闭' }} · API
-              凭据{{ network.credentials_configured ? '已配置' : '未就绪' }}
-            </p>
-            <p v-if="!network.network_enabled">
-              如需登录，请{{
-                canManageNetwork
-                  ? '打开右侧开关'
-                  : '联系具名员工超级管理员开启许可'
-              }}。
-            </p>
-            <p v-else-if="!network.credentials_configured">
-              登录与会话检查未就绪，请{{
-                auth.can('settings.manage')
-                  ? '在运行设置核对 API 凭据'
-                  : '联系管理员核对 API 凭据'
-              }}。
-            </p>
-            <p v-else-if="!network.ready">
-              登录与会话检查未就绪，请刷新状态并核对账号模块和运行设置。
-            </p>
-            <p v-else>已满足手动登录与会话检查条件，实际结果以每次请求为准。</p>
-            <p v-if="networkRestriction" aria-live="polite">
-              {{ networkRestriction }}
-              <RouterLink
-                v-if="auth.session?.local_access"
-                class="account-settings-link"
-                :to="{
-                  path: LOGIN_PATH,
-                  query: { redirect: '/admin/telegram-accounts' },
-                }"
-              >
-                登录员工超级管理员账号
-              </RouterLink>
-            </p>
-            <p>此开关对所有账号生效，不启动后台监听。</p>
-          </template>
+          <p v-else-if="!network.credentials_configured">
+            API 凭据未就绪，请{{
+              auth.can('settings.manage')
+                ? '在运行设置核对 API 凭据'
+                : '联系管理员核对 API 凭据'
+            }}。
+          </p>
+          <p v-else-if="!network.ready">登录暂不可用，请核对账号模块和凭据。</p>
+          <p v-else>已满足手动登录与会话检查条件，实际结果以每次请求为准。</p>
         </div>
-        <Switch
-          v-if="network"
-          aria-label="账号登录与会话检查"
-          :checked="network.network_enabled"
-          checked-children="开"
-          :disabled="!canManageNetwork || networkBusy"
-          :loading="savingNetwork"
-          un-checked-children="关"
-          @change="toggleNetwork"
-        />
       </section>
       <Alert
         class="account-setup-note mb-4"
@@ -294,9 +247,8 @@ onMounted(loadAccounts);
         :type="network && !network.credentials_configured ? 'warning' : 'info'"
       >
         <template #description>
-          如需接收个人 Bark 私聊提醒或采集 TRONSentinel 消息，请在
-          <NetworkSettingsLink />
-          开启个人账号后台网络，再分别完成授权或选择采集账号。
+          个人 Bark 私聊提醒需本人授权。采集 TRONSentinel
+          消息前请先选择采集账号。
         </template>
         <template v-if="auth.can('settings.manage')" #action>
           <RouterLink class="account-settings-link" to="/admin/settings">
@@ -450,10 +402,6 @@ onMounted(loadAccounts);
   margin: 0.25rem 0 0;
   font-size: 0.8125rem;
   color: var(--bot-muted, var(--management-secondary));
-}
-
-.account-network :deep(.ant-switch) {
-  flex-shrink: 0;
 }
 
 .account-directory-filters {

@@ -14,7 +14,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
 from botcore.models import ModuleSwitch, NetworkSwitch, OperationLogSettings
-from botcore.modules import MODULES, disabled_modules, module_enabled, module_snapshot
+from botcore.modules import MODULES, disabled_modules, lock_module_switch, module_enabled, module_snapshot
 from botcore.tests.test_reply_sqlite_locks import sqlite_error
 
 
@@ -64,6 +64,14 @@ class ModuleManagementTests(TestCase):
             self.assertEqual((rows[key]["legacy_enabled"], rows[key]["version"]), (False, 4))
             self.assertTrue(rows[key]["enabled"] and rows[key]["effective"])
         self.assertTrue(core.isdisjoint(self.client.get("/api/backoffice/session/").json()["disabled_modules"]))
+
+    def test_lock_does_not_materialize_a_legacy_private_message_override(self):
+        ModuleSwitch.objects.create(pk="directory", enabled=False, version=4)
+        for key in ("private_messages", "directory", "unknown"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                lock_module_switch(key)
+        self.assertFalse(module_enabled("private_messages"))
+        self.assertEqual(list(ModuleSwitch.objects.values_list("key", flat=True)), ["directory"])
 
     def test_legacy_telegram_gate_stays_off_until_an_explicit_versioned_reopen(self):
         ModuleSwitch.objects.create(pk="telegram", enabled=False, version=4)
@@ -119,7 +127,7 @@ class ModuleManagementTests(TestCase):
 
     @patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="0")
     def test_fresh_database_parent_and_independent_child_switches(self):
-        self.assertEqual(disabled_modules(), {"lightsail", "telegram_account_network"})
+        self.assertEqual(disabled_modules(), {"lightsail"})
         initial = self.client.get("/api/modules/")
         self.assertIn("no-store", initial["Cache-Control"])
         self.assertEqual({item["key"] for item in initial.json()["modules"]}, MODULES.keys())
@@ -151,7 +159,7 @@ class ModuleManagementTests(TestCase):
         self.assertTrue(recharge["effective"])
         self.assertEqual(
             set(self.client.get("/api/backoffice/session/").json()["disabled_modules"]),
-            {"orders", "lightsail", "tron", "telegram_account_network"},
+            {"orders", "lightsail", "tron"},
         )
         self.assertEqual(self.update("lightsail", True).status_code, 200)
         self.assertTrue(module_enabled("lightsail"))
@@ -172,8 +180,6 @@ class ModuleManagementTests(TestCase):
         for path, payload in (
             ("modules/telegram", '{"enabled":false,"enabled":true,"version":0}'),
             ("modules/telegram", '{"enabled":true,"version":7,"version":0}'),
-            ("network-controls/bark", '{"enabled":false,"enabled":true,"version":0}'),
-            ("network-controls/telegram", '{"enabled":true,"version":0,"confirm_pending":9,"confirm_pending":0}'),
         ):
             with self.subTest(path=path):
                 response = self.client.patch(f"/api/{path}/", payload, content_type="application/json")
@@ -185,7 +191,7 @@ class ModuleManagementTests(TestCase):
 
     def test_switch_request_size_limit_is_inclusive(self):
         payload = b'{"enabled":false,"version":0}'.ljust(16_384)
-        for path in ("/api/modules/dashboard/", "/api/network-controls/bark/"):
+        for path in ("/api/modules/dashboard/",):
             with self.subTest(path=path):
                 response = self.client.patch(path, payload + b" ", content_type="application/json")
                 self.assertEqual(response.status_code, 400)
@@ -193,7 +199,7 @@ class ModuleManagementTests(TestCase):
         self.assertFalse(ModuleSwitch.objects.exists())
         self.assertFalse(NetworkSwitch.objects.exists())
         self.assertFalse(LogEntry.objects.exists())
-        for path in ("/api/modules/dashboard/", "/api/network-controls/bark/"):
+        for path in ("/api/modules/dashboard/",):
             with self.subTest(path=path):
                 response = self.client.patch(path, payload, content_type="application/json")
                 self.assertEqual(response.status_code, 200)

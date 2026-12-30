@@ -16,14 +16,18 @@ from botcore.bot.transport import TelegramBotIdentity
 from botcore.bot.tron_notification_delivery import TronNotificationDelivery
 from botcore.crypto import encrypt_text
 from botcore.models import (
-    BarkBinding, BarkPersonalNotice, TelegramBot, TelegramBotUser, TelegramLoginAccount,
-    TelegramUser, TronAddress, TronSubscription, NetworkSwitch,
+    BarkBinding, BarkPersonalNotice, ModuleSwitch, NetworkSwitch, TelegramBot, TelegramBotUser, TelegramLoginAccount,
+    TelegramUser, TronAddress, TronSubscription,
 )
+from botcore.modules import module_snapshot, set_module
 from botcore.private_notices.models import NoticePreference
 from botcore.services.bark import BarkError
 from botcore.services.bark_bindings import perform_bark_action
 from botcore.services.bark_personal import (
     deliver_personal_batch, private_accounts, prune_personal_notices, queue_private_notice,
+)
+from botcore.services.telegram_accounts import (
+    TelegramAccountError, background_network_enabled, prepare_logged_in_client,
 )
 from botcore.tests.test_tron_notification_events import (
     RECIPIENT_HEX, FakeTransferBlockProvider, native_transfer, usdt_transfer,
@@ -148,7 +152,7 @@ class BarkDeliveryTests(TestCase):
         self.subscribe()
         self.now += timedelta(seconds=2)
         self.scan()
-        switch = NetworkSwitch.objects.create(key="bark", enabled=False)
+        switch = ModuleSwitch.objects.create(key="bark", enabled=False)
 
         self.assertEqual(self.monitor()["skipped"], 1)
         task = self.store.get("bark_notifications", 1)
@@ -156,7 +160,7 @@ class BarkDeliveryTests(TestCase):
         self.send.assert_not_called()
 
         switch.enabled = True
-        switch.save(update_fields=["enabled", "updated_at"])
+        switch.save(update_fields=["enabled"])
         self.assertEqual(self.monitor()["sent"], 1)
         self.send.assert_called_once()
 
@@ -168,7 +172,7 @@ class BarkDeliveryTests(TestCase):
         self.store.atomic(lambda txn: txn.put("bark_notifications", 1, {
             **self.store.get("bark_notifications", 1), "attempts": 3,
         }))
-        NetworkSwitch.objects.create(key="bark", enabled=False)
+        ModuleSwitch.objects.create(key="bark", enabled=False)
 
         self.assertEqual(self.monitor()["skipped"], 1)
         task = self.store.get("bark_notifications", 1)
@@ -225,13 +229,46 @@ class BarkDeliveryTests(TestCase):
         self.assertFalse(private_accounts().exists())
         self.send.assert_not_called()
 
+    def test_paused_accounts_block_private_opt_in_and_client_even_with_legacy_allow(self):
+        device = self.bind()
+        account = TelegramLoginAccount.objects.create(
+            phone="synthetic", telegram_id=self.user.telegram_id, status="logged_in", session_string="synthetic-account",
+        )
+        NetworkSwitch.objects.create(key="telegram_account", enabled=True, version=4)
+        # telegram_account 实时读取 accounts，停用前的菜单快照和历史网络记录都不能授权。
+        with (
+            module_snapshot(),
+            patch("botcore.services.telegram_accounts.create_telegram_client") as factory,
+            patch("botcore.services.telegram_accounts._load_credentials") as credentials,
+        ):
+            self.assertTrue(background_network_enabled())
+            self.assertTrue(set_module("accounts", enabled=False, version=0))
+            self.assertFalse(background_network_enabled())
+            state = self.action("private_on")
+            self.assertIn("账号模块暂不可用", state.message)
+            self.assertFalse(state.private_enabled or state.private_available)
+            with self.assertRaises(TelegramAccountError) as rejected:
+                prepare_logged_in_client(account)
+            self.assertEqual(rejected.exception.code, "network_disabled")
+            credentials.assert_not_called()
+            factory.assert_not_called()
+        device.refresh_from_db()
+        self.assertIsNone(device.private_account_id)
+        self.assertIsNone(device.private_since)
+        self.assertEqual(BarkBinding.objects.count(), 1)
+        self.assertFalse(BarkPersonalNotice.objects.exists())
+        self.assertTrue(set_module("accounts", enabled=True, version=1))
+        self.assertFalse(self.action("status").private_enabled)
+        self.assertTrue(self.action("private_on").private_enabled)
+        self.send.assert_not_called()
+
     def test_account_network_pause_after_claim_releases_lease_for_immediate_delivery(self):
         self.enable_inbox()
         self.assertTrue(self.queue_inbox())
         notice = BarkPersonalNotice.objects.get()
 
         def disable_account_network():
-            NetworkSwitch.objects.create(key="telegram_account", enabled=False)
+            ModuleSwitch.objects.create(key="accounts", enabled=False)
             return False
 
         with patch(
@@ -246,7 +283,7 @@ class BarkDeliveryTests(TestCase):
         self.assertLessEqual(notice.next_attempt_at, self.now)
         self.send.assert_not_called()
 
-        NetworkSwitch.objects.filter(key="telegram_account").update(enabled=True)
+        ModuleSwitch.objects.filter(key="accounts").update(enabled=True)
         self.assertEqual(self.personal()["sent"], 1)
         notice.refresh_from_db()
         self.assertIsNone(notice.lease_id)
@@ -360,9 +397,9 @@ class BarkDeliveryTests(TestCase):
     def test_worker_disabled_or_once_never_connects_personal_account(self):
         stdout = StringIO()
         with patch("botcore.management.commands.deliver_bark_notifications.run_bark_incoming") as listener:
-            with patch.dict(os.environ, ENABLE_BARK_NETWORK="0"):
+            with patch("botcore.management.commands.deliver_bark_notifications.network_enabled", return_value=False):
                 with self.assertRaisesMessage(CommandError, "未启用"):
-                    call_command("deliver_bark_notifications", once=True, stdout=stdout)
+                    call_command("deliver_bark_notifications", stdout=stdout)
                 call_command("deliver_bark_notifications", local_launcher=True, stdout=stdout)
                 self.assertEqual(stdout.getvalue(), "")
             call_command("deliver_bark_notifications", once=True, stdout=stdout, stderr=StringIO())

@@ -20,8 +20,9 @@ import BroadcastHistory from './broadcast-history.vue';
 const auth = useAuthStore();
 const route = useRoute();
 const router = useRouter();
-const allowed = computed(
-  () => auth.can('broadcasts.manage') && auth.moduleEnabled('broadcasts'),
+const allowed = computed(() => auth.can('broadcasts.manage'));
+const paused = computed(
+  () => !auth.moduleEnabled('telegram') || !auth.moduleEnabled('broadcasts'),
 );
 const current = shallowRef<TelegramBot>();
 const history = shallowRef<InstanceType<typeof BroadcastHistory>>();
@@ -70,11 +71,18 @@ watch(
     <Alert
       v-if="!allowed"
       type="warning"
-      message="当前账号无群发权限或模块已关闭。"
+      message="当前账号无群发权限。"
       show-icon
     />
     <template v-else>
       <Card>
+        <Alert
+          v-if="paused"
+          class="mb-4"
+          type="warning"
+          show-icon
+          message="群发已暂停。请选择机器人，取消不再需要的群发，再恢复投递。"
+        />
         <div class="management-toolbar-actions">
           <span class="font-medium">发送机器人</span>
           <EntitySelect
@@ -89,7 +97,7 @@ watch(
             @load-more="bots.loadMore"
           />
           <span v-if="current" class="text-sm text-muted-foreground">
-            {{ current.username ? '@' + current.username + ' · ' : '' }}
+            {{ current.username ? `@${current.username} · ` : '' }}
             Telegram ID {{ current.telegram_id ?? '未同步' }}
           </span>
         </div>
@@ -104,11 +112,11 @@ watch(
           type="error"
           show-icon
         >
-          <template #action
-            ><Button size="small" @click="restore">重新加载</Button></template
-          >
+          <template #action>
+            <Button size="small" @click="restore">重新加载</Button>
+          </template>
         </Alert>
-        <template v-else-if="current">
+        <template v-else-if="current && !paused">
           <BroadcastEditor
             v-if="
               current.enabled &&
@@ -126,24 +134,31 @@ watch(
             message="请先启用机器人、配置令牌并等待轮询同步身份，再刷新此页。"
             show-icon
           >
-            <template #action
-              ><Button size="small" @click="restore">刷新</Button></template
-            >
+            <template #action>
+              <Button size="small" @click="restore">刷新</Button>
+            </template>
           </Alert>
         </template>
-        <p v-else class="mt-4 text-sm text-muted-foreground" role="status">
+        <p
+          v-else-if="!current"
+          class="mt-4 text-sm text-muted-foreground"
+          role="status"
+        >
           {{
             bots.selectionLoading
               ? '正在核对机器人…'
-              : '选择机器人后即可编辑消息、预览人数和查看发送记录。'
+              : paused
+                ? '选择机器人后即可核对待发群发。'
+                : '选择机器人后即可编辑消息、预览人数和查看发送记录。'
           }}
         </p>
       </Card>
       <BroadcastHistory
         v-if="current"
-        :key="current.id"
+        :key="`${auth.session?.user?.id ?? 'local'}:${current.id}`"
         ref="history"
         :bot="current.id"
+        :pending-only="paused"
       />
     </template>
   </ManagementPage>

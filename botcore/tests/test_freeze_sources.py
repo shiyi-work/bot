@@ -21,7 +21,7 @@ from botcore.crypto import encrypt_text
 from botcore.management.commands.monitor_freeze_sources import Command, _failure_reason
 from botcore.management.commands import supervise_network_workers
 from botcore.models import (
-    BarkBinding, ModuleSwitch, NetworkHeartbeat, NetworkSwitch, TelegramBot, TelegramBotGroup, TelegramGroup,
+    BarkBinding, ModuleSwitch, NetworkHeartbeat, TelegramBot, TelegramBotGroup, TelegramGroup,
     TelegramLoginAccount, TelegramUser, TronAddress, TronFreezeBroadcast, TronFreezeSettings, TronSubscription,
 )
 from botcore.network_health import generation
@@ -172,8 +172,8 @@ class SourceTests(TestCase):
             # 模拟 WATCH 冲突，丢弃第一笔写入，在重试同一回调前关网再恢复。
             with patch.object(self.store, "_commit"):
                 self.assertEqual(atomic(callback), (1, 2))
-            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
-            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            ModuleSwitch.objects.create(pk="accounts", enabled=False, version=1)
+            ModuleSwitch.objects.filter(pk="accounts").update(enabled=True, version=2)
             return atomic(callback)
 
         with patch.object(self.store, "atomic", side_effect=replay):
@@ -248,7 +248,9 @@ class SourceTests(TestCase):
         self.deliver("cancelled")
 
     def test_network_switch_and_account_replacement(self):
-        with patch.dict(os.environ, ENABLE_TRON_NETWORK="0", ENABLE_TELEGRAM_ACCOUNT_NETWORK="0"):
+        with patch("botcore.management.commands.monitor_freeze_sources.availability", return_value={
+            "pending_available": False, "sentinel_available": False,
+        }):
             with self.assertRaises(CommandError) as error:
                 call_command("monitor_freeze_sources", "--once")
             self.assertEqual(error.exception.returncode, 78)
@@ -316,7 +318,7 @@ class SourceTests(TestCase):
 
     def test_switch_while_polling_discards_old_result_before_balance_lookup_and_commit(self):
         def stop_reading(*args):
-            NetworkSwitch.objects.create(pk="telegram_account", enabled=False)
+            ModuleSwitch.objects.create(pk="accounts", enabled=False)
             return 10, [self.signal(10)]
 
         self.sentinel.side_effect = stop_reading
@@ -326,7 +328,7 @@ class SourceTests(TestCase):
         self.assertEqual(self.stream.poll(), (0, 0))
         self.sentinel.assert_called_once()
         self.assertFalse(availability()["sentinel_available"])
-        NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+        ModuleSwitch.objects.filter(pk="accounts").update(enabled=True, version=2)
         self.sentinel.side_effect = None
         self.sentinel.return_value = (12, [])
         self.assertEqual(self.stream.poll(), (0, 0))
@@ -334,8 +336,8 @@ class SourceTests(TestCase):
 
     def test_reenabled_switch_during_read_discards_old_result(self):
         def pause_and_resume(*args):
-            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
-            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            ModuleSwitch.objects.create(pk="accounts", enabled=False, version=1)
+            ModuleSwitch.objects.filter(pk="accounts").update(enabled=True, version=2)
             return 10, [self.signal(10)]
 
         self.sentinel.side_effect = pause_and_resume
@@ -349,8 +351,8 @@ class SourceTests(TestCase):
         ids = {"txId": [tx["txID"]]}
 
         def pause_and_resume(*args):
-            NetworkSwitch.objects.create(pk="tron", enabled=False, version=1)
-            NetworkSwitch.objects.filter(pk="tron").update(enabled=True, version=2)
+            ModuleSwitch.objects.create(pk="tron", enabled=False, version=1)
+            ModuleSwitch.objects.filter(pk="tron").update(enabled=True, version=2)
             return True
 
         self.pending.side_effect = [GENESIS, ids, tx, ids, tx, MEMBER, ids, tx, MEMBER]
@@ -365,8 +367,8 @@ class SourceTests(TestCase):
 
     def test_reenabled_sentinel_during_balance_query_does_not_commit_old_result(self):
         def pause_and_resume(*args, **kwargs):
-            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
-            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            ModuleSwitch.objects.create(pk="accounts", enabled=False, version=1)
+            ModuleSwitch.objects.filter(pk="accounts").update(enabled=True, version=2)
             return {"USDT": 1}
 
         self.sentinel.return_value = (10, [self.signal(10)])
@@ -384,8 +386,8 @@ class SourceTests(TestCase):
         atomic = self.store.atomic
 
         def pause_and_resume(callback):
-            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
-            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            ModuleSwitch.objects.create(pk="accounts", enabled=False, version=1)
+            ModuleSwitch.objects.filter(pk="accounts").update(enabled=True, version=2)
             return atomic(callback)
 
         self.sentinel.return_value = (10, [self.signal(10)])
@@ -396,10 +398,10 @@ class SourceTests(TestCase):
 
     def test_reenabled_sentinel_after_queue_prevents_old_transaction_commit(self):
         def stale_queue(*args):
-            NetworkSwitch.objects.update_or_create(
-                pk="telegram_account", defaults={"enabled": False, "version": 1},
+            ModuleSwitch.objects.update_or_create(
+                pk="accounts", defaults={"enabled": False, "version": 1},
             )
-            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=3)
+            ModuleSwitch.objects.filter(pk="accounts").update(enabled=True, version=3)
             return 2
 
         self.sentinel.return_value = (10, [self.signal(10)])
@@ -412,8 +414,9 @@ class SourceTests(TestCase):
     @patch.dict(os.environ, ENABLE_TRON_NETWORK="0")
     def test_pending_reloads_url_and_key_without_restarting_or_resetting_unchanged_client(self):
         operator = get_user_model().objects.create_superuser("freeze-admin")
+        row = ModuleSwitch.objects.create(pk="tron", enabled=False)
         self.assertFalse(availability()["pending_available"])
-        NetworkSwitch.objects.create(pk="tron", enabled=True)
+        row.delete()
         self.assertTrue(availability()["pending_available"])
         with patch("botcore.tron.freeze_sources.poll_pending", return_value=[]) as poll:
             self.pool.poll()
@@ -438,6 +441,7 @@ class SourceTests(TestCase):
 
     def test_continuous_sources_can_be_activated_after_start(self):
         # 启动时只有交易池可用。常驻命令也必须准备好未启用来源的本地检查循环。
+        ModuleSwitch.objects.create(pk="accounts", enabled=False)
         with (
             patch.dict(os.environ, ENABLE_TELEGRAM_ACCOUNT_NETWORK="0"),
             patch("botcore.local_process_lock.fcntl", None),
@@ -477,7 +481,7 @@ class SourceTests(TestCase):
         command.output_lock = threading.Lock()
         command.source_states = {}
         stop = threading.Event()
-        switch = NetworkSwitch.objects.create(pk="tron", enabled=False)
+        switch = ModuleSwitch.objects.create(pk="tron", enabled=False)
         self.pending.side_effect = [TimeoutError(), GENESIS, {"txId": []}]
         waits = []
 
@@ -485,7 +489,7 @@ class SourceTests(TestCase):
             waits.append(delay)
             if len(waits) == 1:
                 self.pending.assert_not_called()
-                NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=2)
+                ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=2)
             if self.pending.call_count >= 3 or len(waits) > 10:
                 stop.set()
 
@@ -536,8 +540,8 @@ class SourceTests(TestCase):
         def poll(*args):
             if self.sentinel.call_count > 1:
                 raise TimeoutError
-            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
-            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            ModuleSwitch.objects.create(pk="accounts", enabled=False, version=1)
+            ModuleSwitch.objects.filter(pk="accounts").update(enabled=True, version=2)
             return 10, []
 
         def advance(delay):
@@ -623,7 +627,7 @@ class SourceTests(TestCase):
         command._report(stream, revisions, "error", "rate_limited")
         command._report(pool, (generation(overall), generation(pool)), "running", "")
         self.assertEqual(NetworkHeartbeat.objects.get(pk=overall).state, "error")
-        switch = NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
+        switch = ModuleSwitch.objects.create(pk="accounts", enabled=False, version=1)
         stop = Mock()
 
         def advance(seconds):
@@ -636,7 +640,7 @@ class SourceTests(TestCase):
         self.assertEqual(sum(call.args[0] for call in stop.wait.call_args_list), 180)
         paused = NetworkHeartbeat.objects.get(pk=stream)
         self.assertEqual((paused.state, paused.reason, paused.last_error_at), ("waiting", "network_disabled", None))
-        NetworkSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=2)
+        ModuleSwitch.objects.filter(pk=switch.pk).update(enabled=True, version=2)
         command._report(stream, (generation(overall), generation(stream)), "running", "")
         self.assertEqual(NetworkHeartbeat.objects.get(pk=stream).state, "running")
 
@@ -647,8 +651,8 @@ class SourceTests(TestCase):
         overall, stream, pool = "monitor_freeze_sources", "freeze_sentinel", "freeze_pending"
         revisions = generation(overall), generation(stream)
         command._report(stream, revisions, "error", "rate_limited")
-        NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
-        NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+        ModuleSwitch.objects.create(pk="accounts", enabled=False, version=1)
+        ModuleSwitch.objects.filter(pk="accounts").update(enabled=True, version=2)
         command._report(pool, (generation(overall), generation(pool)), "running", "")
         last_poll = self.now
         stop = Mock()
@@ -701,7 +705,7 @@ class SourceTests(TestCase):
             patch(f"{worker}.monotonic", return_value=100),
         ):
             pool = supervise_network_workers.WorkerPool(Mock(), local_launcher=False, verbosity=0)
-            desired = supervise_network_workers.worker_commands()
+            desired = supervise_network_workers.worker_commands() & {"monitor_freeze_sources"}
             self.assertEqual(desired, {"monitor_freeze_sources"})
             pool.reconcile(desired)
             self.assertEqual(set(pool.children), desired)
@@ -710,18 +714,18 @@ class SourceTests(TestCase):
             self.assertEqual(self.store.get("freeze_source_cursor", "sentinel"), cursor)
             deadline = self.store.get("freeze_source_cursor", "sentinel_retry:301")["retry_at"]
 
-            # Model the supervisor observing the disabled permission and reaping the stopped child.
-            os.environ["ENABLE_TELEGRAM_ACCOUNT_NETWORK"] = "0"
-            self.assertEqual(supervise_network_workers.worker_commands(), set())
+            # 暂停账号模块后仅跟踪冻结采集进程，不影响其他业务。
+            accounts = ModuleSwitch.objects.create(key="accounts", enabled=False)
+            self.assertNotIn("monitor_freeze_sources", supervise_network_workers.worker_commands())
             pool.reconcile(set())
             spawned[0].terminate.assert_called_once_with()
             spawned[0].poll.return_value = 0
             pool.reconcile(set())
             self.assertNotIn("monitor_freeze_sources", pool.children)
 
-            os.environ["ENABLE_TELEGRAM_ACCOUNT_NETWORK"] = "1"
+            accounts.delete()
             self.now += timedelta(seconds=5)
-            pool.reconcile(supervise_network_workers.worker_commands())
+            pool.reconcile(supervise_network_workers.worker_commands() & {"monitor_freeze_sources"})
             self.assertEqual(len(spawned), 2)
             restarted = sources[1]
             self.assertEqual(restarted.waiting_reason, "rate_limited")
@@ -770,9 +774,9 @@ class SourceTests(TestCase):
             self.assertIs(caught.exception, failure)
             self.assertEqual(caught.exception.retry_after, 180)
             self.assertIsNone(self.store.get("freeze_source_cursor", "sentinel"))
-            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
+            ModuleSwitch.objects.create(pk="accounts", enabled=False, version=1)
             self.now += timedelta(seconds=5)
-            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            ModuleSwitch.objects.filter(pk="accounts").update(enabled=True, version=2)
             # Redis 只恢复读取也不能放行，SQL 临时记录要继续保留。
             with self.assertRaises(TronRedisUnavailable):
                 FreezeSource(SENTINEL_WARNING).poll()
@@ -970,25 +974,36 @@ class SourceTests(TestCase):
         self.assertNotIn("secret-key", log.getvalue())
         self.assertEqual(self.store.get("freeze_source_cursor", "sentinel")["message_id"], 10)
 
+    @patch.dict(os.environ, TRON_PENDING_API_URL="")
     def test_once_reports_reenabled_sentinel_empty_page_as_incomplete(self):
+        # 命令按节点配置选择来源，工作进程再核对启用状态。两处均排除交易池。
+        TronFreezeSettings.objects.filter(pk=self.config.pk).update(pending_enabled=False, pending_since=None)
+        sources = availability()
+        self.assertFalse(sources["pending_available"])
+        self.assertTrue(sources["sentinel_available"])
         self.sentinel.return_value = (10, [])
-        self.stream.poll()
+        initial = StringIO()
+        call_command("monitor_freeze_sources", "--once", stdout=initial, stderr=initial)
+        self.assertIn("冻结线索检查完成", initial.getvalue())
+        self.sentinel.assert_called_once_with(self.reader, None, self.config.sentinel_since)
         previous = self.store.get("freeze_source_cursor", "sentinel")
+        self.assertEqual(previous["message_id"], 10)
+        self.sentinel.reset_mock()
 
         def pause_and_resume(*args):
-            NetworkSwitch.objects.create(pk="telegram_account", enabled=False, version=1)
-            NetworkSwitch.objects.filter(pk="telegram_account").update(enabled=True, version=2)
+            ModuleSwitch.objects.create(pk="accounts", enabled=False, version=1)
+            ModuleSwitch.objects.filter(pk="accounts").update(enabled=True, version=2)
             return 10, []
 
         self.sentinel.side_effect = pause_and_resume
         log = StringIO()
-        with (
-            patch.dict(os.environ, ENABLE_TRON_NETWORK="0"),
-            self.assertRaisesMessage(CommandError, "部分冻结预警来源核验失败"),
-        ):
+        with self.assertRaisesMessage(CommandError, "部分冻结预警来源核验失败"):
             call_command("monitor_freeze_sources", "--once", stdout=log, stderr=log)
 
-        self.assertIn("尚未完成本轮核验", log.getvalue())
+        self.pending.assert_not_called()
+        self.sentinel.assert_called_once_with(self.reader, 10, self.config.sentinel_since)
+        self.assertEqual(log.getvalue().count("尚未完成本轮核验"), 1)
+        self.assertNotIn("冻结预警来源读取失败", log.getvalue())
         self.assertNotIn("冻结线索检查完成", log.getvalue())
         self.assertEqual(self.store.get("freeze_source_cursor", "sentinel"), previous)
 

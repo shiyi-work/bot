@@ -1,10 +1,17 @@
 import type { CommerceProduct, ProductSlot } from '#/api/commerce-products';
 
-import { createApp, nextTick, shallowRef } from 'vue';
+import { nextTick, shallowRef } from 'vue';
 
 import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest';
 
-import { button, choose, click, input } from './commerce-test-helpers';
+import { createPageTestApp } from '../page-test-helpers';
+import {
+  button,
+  choose,
+  click,
+  input,
+  pendingRequest,
+} from './commerce-test-helpers';
 import Products from './products.vue';
 
 const request = vi.hoisted(() => vi.fn());
@@ -57,7 +64,7 @@ let unmount: () => void;
 function mountPage() {
   const host = document.createElement('div');
   document.body.append(host);
-  const app = createApp(Products);
+  const app = createPageTestApp(Products);
   app.mount(host);
   unmount = () => app.unmount();
 }
@@ -145,7 +152,7 @@ it('从筛选机器人新建时请求默认位置，切换机器人后忽略迟�
     page([{ id: product.bot, name: product.bot_name }]),
   );
   await choose('筛选机器人', '演示商城 · #42');
-  const pending = Promise.withResolvers<{ data: ProductSlot }>();
+  const pending = pendingRequest<{ data: ProductSlot }>();
   request.mockReturnValueOnce(pending.promise);
   await click('添加商品');
   expect(slots()[0].params).toEqual({ bot: 42 });
@@ -166,7 +173,7 @@ it('从筛选机器人新建时请求默认位置，切换机器人后忽略迟�
 
 it('默认位置加载失败时不沿用原坐标，允许手动指定', async () => {
   await add();
-  request.mockRejectedValueOnce(new Error());
+  request.mockRejectedValueOnce(new Error('获取默认位置失败'));
   await choose('选择机器人', '空商城 · #43');
   await vi.waitFor(() => expect(modal()?.textContent).toContain('请手动填写'));
   expect(field('行号')?.value).toBe('');
@@ -189,7 +196,7 @@ it('添加订阅套餐保留精确价格，双击和超时重试共用一次创�
   await input('每份订阅天数', '3650');
   await input('行号', '2');
   await input('列号', '8');
-  const first = Promise.withResolvers<never>();
+  const first = pendingRequest<never>();
   request.mockReturnValueOnce(first.promise);
   const save = button('保存');
   assert(save);
@@ -220,7 +227,7 @@ it('添加订阅套餐保留精确价格，双击和超时重试共用一次创�
   expect(field('列号')?.disabled).toBe(true);
   request
     .mockResolvedValueOnce({ data: { ...product, ...body } })
-    .mockRejectedValueOnce(new Error());
+    .mockRejectedValueOnce(new Error('刷新商品列表失败'));
   await click('重试原请求');
   await vi.waitFor(() => expect(button('重试')).toBeDefined());
   expect(writes()[1].data).toEqual(body);
@@ -421,7 +428,7 @@ it('拒绝错配的详情，取消编辑后迟到响应不影响新草稿，撤�
   await click('编辑');
   await vi.waitFor(() => expect(modal()?.textContent).toContain('不一致'));
   expect(button('保存')).toBeUndefined();
-  const pending = Promise.withResolvers<{ data: CommerceProduct }>();
+  const pending = pendingRequest<{ data: CommerceProduct }>();
   request.mockReturnValueOnce(pending.promise);
   await click('重新加载');
   const signal = request.mock.lastCall?.[0].signal;
